@@ -1,0 +1,174 @@
+// Copyright 2020 The Mellium Contributors.
+// Use of this source code is governed by the BSD 2-clause
+// license that can be found in the LICENSE file.
+
+package websocket
+
+import (
+	"context"
+	"crypto/tls"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"sort"
+	"strings"
+
+	"golang.org/x/net/websocket"
+
+	"github.com/confund0/siproxygo-lib/internal/xmpp"
+	"github.com/confund0/siproxygo-lib/internal/xmpp/internal/discover"
+	"github.com/confund0/siproxygo-lib/internal/xmpp/jid"
+)
+
+func NewSession(ctx context.Context, addr jid.JID, rw io.ReadWriter, features ...xmpp.StreamFeature) (*xmpp.Session, error) {
+	n := Negotiator(func(*xmpp.Session, *xmpp.StreamConfig) xmpp.StreamConfig {
+		return xmpp.StreamConfig{
+			Features: features,
+		}
+	})
+	var mask xmpp.SessionState
+	if wsConn, ok := rw.(*websocket.Conn); ok && wsConn.LocalAddr().(*websocket.Addr).Scheme == "wss" {
+		mask |= xmpp.Secure
+	}
+	return xmpp.NewSession(ctx, addr.Domain(), addr, rw, mask, n)
+}
+
+func ReceiveSession(ctx context.Context, rw io.ReadWriter, features ...xmpp.StreamFeature) (*xmpp.Session, error) {
+	n := Negotiator(func(*xmpp.Session, *xmpp.StreamConfig) xmpp.StreamConfig {
+		return xmpp.StreamConfig{
+			Features: features,
+		}
+	})
+	var mask xmpp.SessionState
+	if wsConn, ok := rw.(*websocket.Conn); ok && wsConn.LocalAddr().(*websocket.Addr).Scheme == "wss" {
+		mask |= xmpp.Secure
+	}
+	return xmpp.ReceiveSession(ctx, rw, mask, n)
+}
+
+func NewClient(ctx context.Context, origin, location string, addr jid.JID, rwc io.ReadWriteCloser, features ...xmpp.StreamFeature) (*xmpp.Session, error) {
+	d := Dialer{
+		Origin: origin,
+	}
+	cfg, err := d.config(location)
+	if err != nil {
+		return nil, err
+	}
+	conn, err := websocket.NewClient(cfg, rwc)
+	if err != nil {
+		return nil, err
+	}
+	return NewSession(ctx, addr, conn, features...)
+}
+
+func DialSession(ctx context.Context, origin string, addr jid.JID, features ...xmpp.StreamFeature) (*xmpp.Session, error) {
+	conn, err := Dial(ctx, origin, addr)
+	if err != nil {
+		return nil, err
+	}
+	s, err := NewSession(ctx, addr, conn, features...)
+	if err != nil {
+
+		conn.Close()
+	}
+	return s, err
+}
+
+func Dial(ctx context.Context, origin string, addr jid.JID) (net.Conn, error) {
+	d := Dialer{
+		Origin: origin,
+	}
+	return d.Dial(ctx, addr)
+}
+
+func DialDirect(ctx context.Context, origin, addr string) (net.Conn, error) {
+	d := Dialer{
+		Origin: origin,
+	}
+	return d.DialDirect(ctx, addr)
+}
+
+type Dialer struct {
+	Origin string
+
+	TLSConfig *tls.Config
+
+	InsecureNoTLS bool
+
+	Header http.Header
+
+	Dialer *net.Dialer
+
+	Client *http.Client
+}
+
+func (d *Dialer) Dial(ctx context.Context, addr jid.JID) (net.Conn, error) {
+
+	httpClient := d.Client
+	if httpClient == nil {
+		httpClient = &http.Client{}
+	}
+
+	urls, err := discover.LookupWebSocket(ctx, httpClient, addr)
+	if err != nil {
+		return nil, err
+	}
+	if len(urls) == 0 {
+		return nil, fmt.Errorf("websocket: no XMPP websocket endpoint found on %s", addr.Domainpart())
+	}
+
+	sort.Slice(urls, func(i, j int) bool {
+		switch {
+		case strings.HasPrefix(urls[i], "wss:"):
+			return false
+		case strings.HasPrefix(urls[j], "wss:"):
+			return true
+		case strings.HasPrefix(urls[i], "ws:"):
+			return true
+		}
+		return false
+	})
+
+	var conn net.Conn
+	var cfg *websocket.Config
+	for _, u := range urls {
+		if !d.InsecureNoTLS && strings.HasPrefix(u, "ws:") {
+			continue
+		}
+		cfg, err = d.config(u)
+		if err != nil {
+			continue
+		}
+		conn, err = websocket.DialConfig(cfg)
+		if err == nil {
+			return conn, err
+		}
+	}
+	return conn, err
+}
+
+func (d *Dialer) DialDirect(_ context.Context, addr string) (net.Conn, error) {
+	cfg, err := d.config(addr)
+	if err != nil {
+		return nil, err
+	}
+	return websocket.DialConfig(cfg)
+}
+
+func (d *Dialer) config(addr string) (cfg *websocket.Config, err error) {
+	cfg, err = websocket.NewConfig(addr, d.Origin)
+	if err != nil {
+		return nil, err
+	}
+	cfg.Protocol = []string{WSProtocol}
+	cfg.TlsConfig = d.TLSConfig
+	if cfg.TlsConfig == nil {
+		cfg.TlsConfig = &tls.Config{
+			ServerName: cfg.Location.Host,
+			MinVersion: tls.VersionTLS12,
+		}
+	}
+	cfg.Dialer = d.Dialer
+	return cfg, nil
+}

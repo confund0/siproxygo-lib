@@ -1,0 +1,72 @@
+// Copyright 2017 The Mellium Contributors.
+// Use of this source code is governed by the BSD 2-clause
+// license that can be found in the LICENSE file.
+
+package stanza_test
+
+import (
+	"bytes"
+	"encoding/xml"
+	"fmt"
+	"strings"
+	"testing"
+
+	"github.com/confund0/siproxygo-lib/internal/xmpp/internal/xmpptest"
+	"github.com/confund0/siproxygo-lib/internal/xmpp/jid"
+	"github.com/confund0/siproxygo-lib/internal/xmpp/stanza"
+	"mellium.im/xmlstream"
+)
+
+var start = xml.StartElement{
+	Name: xml.Name{Local: "ping"},
+}
+
+type messageTest struct {
+	to      string
+	typ     stanza.MessageType
+	payload xml.TokenReader
+	out     string
+	err     error
+}
+
+func TestMessage(t *testing.T) {
+	messageTests := [...]messageTest{
+		0: {
+			to:      "new@example.net",
+			payload: &xmpptest.Tokens{},
+		},
+		1: {
+			to:      "new@example.org",
+			payload: &xmpptest.Tokens{start, start.End()},
+			out:     `<ping></ping>`,
+			typ:     stanza.NormalMessage,
+		},
+	}
+
+	for i, tc := range messageTests {
+		t.Run(fmt.Sprintf("%d", i), func(t *testing.T) {
+			b := new(bytes.Buffer)
+			e := xml.NewEncoder(b)
+			message := stanza.Message{To: jid.MustParse(tc.to), Type: tc.typ}.Wrap(tc.payload)
+			if _, err := xmlstream.Copy(e, message); err != tc.err {
+				t.Errorf("Unexpected error: want=`%v', got=`%v'", tc.err, err)
+			}
+			if err := e.Flush(); err != nil {
+				t.Fatalf("Error flushing: %q", err)
+			}
+
+			o := b.String()
+			jidattr := fmt.Sprintf(`to="%s"`, tc.to)
+			if !strings.Contains(o, jidattr) {
+				t.Errorf("Expected output to have attr `%s',\ngot=`%s'", jidattr, o)
+			}
+			typeattr := fmt.Sprintf(`type="%s"`, string(tc.typ))
+			if !strings.Contains(o, typeattr) {
+				t.Errorf("Expected output to have attr `%s',\ngot=`%s'", typeattr, o)
+			}
+			if !strings.Contains(o, tc.out) {
+				t.Errorf("Expected output to contain payload `%s',\ngot=`%s'", tc.out, o)
+			}
+		})
+	}
+}

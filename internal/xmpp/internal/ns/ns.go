@@ -1,0 +1,12 @@
+// Copyright 2016 The Mellium Contributors.
+// Use of this source code is governed by the BSD 2-clause
+// license that can be found in the LICENSE file.
+
+package ns
+
+const (
+	Bind     = "urn:ietf:params:xml:ns:xmpp-bind"
+	SASL     = "urn:ietf:params:xml:ns:xmpp-sasl"
+	StartTLS = "urn:ietf:params:xml:ns:xmpp-tls"
+	XML      = "http://www.w3.org/XML/1998/namespace"
+)

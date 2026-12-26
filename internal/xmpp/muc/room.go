@@ -1,0 +1,264 @@
+// Copyright 2021 The Mellium Contributors.
+// Use of this source code is governed by the BSD 2-clause
+// license that can be found in the LICENSE file.
+
+package muc
+
+import (
+	"context"
+	"encoding/xml"
+
+	"github.com/confund0/siproxygo-lib/internal/xmpp"
+	"github.com/confund0/siproxygo-lib/internal/xmpp/internal/attr"
+	"github.com/confund0/siproxygo-lib/internal/xmpp/jid"
+	"github.com/confund0/siproxygo-lib/internal/xmpp/stanza"
+	"mellium.im/xmlstream"
+)
+
+type joinCtx struct {
+	done <-chan struct{}
+	j    chan<- jid.JID
+}
+
+type Channel struct {
+	addr    jid.JID
+	pass    string
+	client  *Client
+	session *xmpp.Session
+
+	join   chan joinCtx
+	depart chan struct{}
+}
+
+func (c *Channel) Addr() jid.JID {
+	return c.addr.Bare()
+}
+
+func (c *Channel) Me() jid.JID {
+	return c.addr
+}
+
+func (c *Channel) Joined() bool {
+	c.client.managedM.Lock()
+	defer c.client.managedM.Unlock()
+	_, ok := c.client.managed[c.addr.Bare().String()]
+	return ok
+}
+
+func (c *Channel) Leave(ctx context.Context, status string) error {
+	return c.LeavePresence(ctx, status, stanza.Presence{})
+}
+
+func (c *Channel) LeavePresence(ctx context.Context, status string, p stanza.Presence) error {
+	if p.Type != stanza.UnavailablePresence {
+		p.Type = stanza.UnavailablePresence
+	}
+	if !p.To.Equal(c.addr) {
+		p.To = c.addr
+	}
+	if p.ID == "" {
+		p.ID = attr.RandomID()
+	}
+
+	var inner xml.TokenReader
+	if status != "" {
+		inner = xmlstream.Wrap(
+			xmlstream.Token(xml.CharData(status)),
+			xml.StartElement{Name: xml.Name{Local: "status"}},
+		)
+	}
+
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	errChan := make(chan error)
+	go func(errChan chan<- error) {
+		resp, err := c.session.SendPresenceElement(ctx, inner, p)
+		if err != nil {
+			select {
+			case errChan <- err:
+			case <-ctx.Done():
+			}
+			return
+		}
+
+		defer resp.Close()
+
+		_, err = resp.Token()
+		if err != nil {
+			select {
+			case errChan <- err:
+			case <-ctx.Done():
+			}
+			return
+		}
+		stanzaError, err := stanza.UnmarshalError(resp)
+		if err != nil {
+			select {
+			case errChan <- err:
+			case <-ctx.Done():
+			}
+			return
+		}
+		select {
+		case errChan <- stanzaError:
+		case <-ctx.Done():
+		}
+	}(errChan)
+
+	select {
+	case err := <-errChan:
+		return err
+	case <-c.depart:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	return nil
+}
+
+func (c *Channel) Invite(ctx context.Context, reason string, to jid.JID) error {
+	return c.session.Send(ctx, stanza.Message{
+		To:   c.addr.Bare(),
+		Type: stanza.NormalMessage,
+	}.Wrap(Invitation{
+		JID:      to,
+		Password: c.pass,
+		Reason:   reason,
+	}.MarshalMediated()))
+}
+
+func (c *Channel) SetAffiliation(ctx context.Context, a Affiliation, j jid.JID, nick, reason string) error {
+	var reasonEl xml.TokenReader
+	if reason != "" {
+		reasonEl = xmlstream.Wrap(
+			xmlstream.Token(xml.CharData(reason)),
+			xml.StartElement{Name: xml.Name{Local: "reason"}},
+		)
+	}
+	attr := []xml.Attr{
+		{Name: xml.Name{Local: "affiliation"}, Value: a.String()},
+		{Name: xml.Name{Local: "jid"}, Value: j.Bare().String()},
+	}
+	if nick != "" {
+		attr = append(attr, xml.Attr{Name: xml.Name{Local: "nick"}, Value: nick})
+	}
+	payload := xmlstream.Wrap(
+		xmlstream.Wrap(
+			reasonEl,
+			xml.StartElement{
+				Name: xml.Name{Local: "item"},
+				Attr: attr,
+			},
+		),
+		xml.StartElement{Name: xml.Name{Space: NSAdmin, Local: "query"}},
+	)
+	return c.session.UnmarshalIQElement(ctx, payload, stanza.IQ{
+		Type: stanza.SetIQ,
+		To:   c.addr.Bare(),
+	}, nil)
+}
+
+func (c *Channel) Join(ctx context.Context, opt ...Option) error {
+	return c.JoinPresence(ctx, stanza.Presence{}, opt...)
+}
+
+func (c *Channel) JoinPresence(ctx context.Context, p stanza.Presence, opt ...Option) error {
+	if p.Type != "" {
+		p.Type = ""
+	}
+	if p.ID == "" {
+		p.ID = attr.RandomID()
+	}
+	p.To = c.addr
+
+	conf := config{}
+	for _, o := range opt {
+		o(&conf)
+	}
+
+	c.pass = conf.password
+
+	if conf.newNick != "" {
+		newAddr, err := c.addr.WithResource(conf.newNick)
+		if err != nil {
+			return err
+		}
+		c.addr = newAddr
+	}
+
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	errChan := make(chan error)
+	joinChan := make(chan jid.JID)
+	joinCtx := joinCtx{
+		done: ctx.Done(),
+		j:    joinChan,
+	}
+	select {
+	case c.join <- joinCtx:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	go func(errChan chan<- error) {
+		defer cancel()
+
+		resp, err := c.session.SendPresenceElement(ctx, conf.TokenReader(), p)
+		if err != nil {
+			select {
+			case errChan <- err:
+			case <-ctx.Done():
+			}
+			return
+		}
+
+		defer resp.Close()
+
+		_, err = resp.Token()
+		if err != nil {
+			select {
+			case errChan <- err:
+			case <-ctx.Done():
+			}
+			return
+		}
+
+		stanzaError, err := stanza.UnmarshalError(resp)
+		if err != nil {
+			select {
+			case errChan <- err:
+			case <-ctx.Done():
+			}
+			return
+		}
+		select {
+		case errChan <- stanzaError:
+		case <-ctx.Done():
+		}
+	}(errChan)
+
+	select {
+	case err := <-errChan:
+		return err
+	case roomAddr := <-joinChan:
+
+		c.addr = roomAddr
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+
+	return nil
+}
+
+func (c *Channel) Subject(ctx context.Context, subject string) error {
+	return c.SubjectMessage(ctx, subject, stanza.Message{})
+}
+
+func (c *Channel) SubjectMessage(ctx context.Context, subject string, m stanza.Message) error {
+	m.Type = stanza.GroupChatMessage
+	m.To = c.addr.Bare()
+	return c.session.Send(ctx, m.Wrap(xmlstream.Wrap(
+		xmlstream.Token(xml.CharData(subject)),
+		xml.StartElement{Name: xml.Name{Local: "subject"}},
+	)))
+}
