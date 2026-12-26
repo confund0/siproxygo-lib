@@ -15,12 +15,15 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           persist-credentials: false
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v6
         with:
-          go-version-file: go.mod
+          # The newest Go: the go.mod line is only the minimum, and old patch releases
+          # lack standard library fixes that govulncheck reports.
+          go-version: stable
+          check-latest: true
       - name: Build (pure Go)
         run: CGO_ENABLED=0 go build ./...
       - name: Vet
