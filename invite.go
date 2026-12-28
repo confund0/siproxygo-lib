@@ -28,8 +28,10 @@ type Invite struct {
 }
 
 type commandReply struct {
-	Status string         `xml:"status,attr"`
-	X      *registerXForm `xml:"jabber:x:data x"`
+	Status    string         `xml:"status,attr"`
+	SessionID string         `xml:"sessionid,attr"`
+	X         *registerXForm `xml:"jabber:x:data x"`
+	Notes     []commandNote  `xml:"note"`
 }
 
 func (c *Client) CreateInvite(ctx context.Context) (Invite, error) {
