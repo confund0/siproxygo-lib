@@ -395,6 +395,18 @@ func mustDecrypt(t *testing.T, m *omemoManager, in omemoIn) omemoResult {
 	return r
 }
 
+func clearPending(t *testing.T, m *omemoManager) {
+	t.Helper()
+	for kv, err := range m.st.s.scanRange([]byte(omemoNS), []byte(omemoPendPrefix), prefixEnd([]byte(omemoPendPrefix))) {
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := m.st.deletePending(kv.Key); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func wantSkips(t *testing.T, got []omemoSkip, want ...omemoSkip) {
 	t.Helper()
 	if !slices.Equal(got, want) {
@@ -516,6 +528,7 @@ func TestOMEMO_ArchivedDuplicateIgnored(t *testing.T) {
 		oa := mustEncrypt(t, alice, bob.bare)
 		in := oa.in()
 		mustDecrypt(t, bob, in)
+		clearPending(t, bob)
 		if _, err := bob.decrypt(in); !errors.Is(err, errOMEMODuplicate) {
 			t.Fatalf("replay: err = %v, want errOMEMODuplicate", err)
 		}
@@ -555,6 +568,7 @@ func TestOMEMO_DuplicateOnPreviousSession(t *testing.T) {
 			t.Fatalf("kex2: %+v, %v; want a new session", r, err)
 		}
 
+		clearPending(t, bob)
 		if _, err := bob.decrypt(m.in()); !errors.Is(err, errOMEMODuplicate) {
 			t.Fatalf("m again: err = %v, want errOMEMODuplicate", err)
 		}
@@ -583,7 +597,7 @@ func TestOMEMO_ArchivedSessionBadEntrySkipped(t *testing.T) {
 			t.Fatalf("archived sessions = %d, want 1", len(good))
 		}
 		bad := append([][]byte{[]byte("not a session")}, good...)
-		if err := bob.st.putSession(v, alice.bare, alice.own.DeviceID, cur, bad, 0, nil); err != nil {
+		if err := bob.st.putSession(v, alice.bare, alice.own.DeviceID, cur, bad, 0, nil, nil); err != nil {
 			t.Fatal(err)
 		}
 
@@ -817,6 +831,7 @@ func TestXEP0384_6_DuplicateIgnored(t *testing.T) {
 
 		o := mustEncrypt(t, alice, omemoTestBare)
 		mustDecrypt(t, bob, o.in())
+		clearPending(t, bob)
 		if _, err := bob.decrypt(o.in()); !errors.Is(err, errOMEMODuplicate) {
 			t.Fatalf("kex again: err = %v, want errOMEMODuplicate", err)
 		}
@@ -827,6 +842,7 @@ func TestXEP0384_6_DuplicateIgnored(t *testing.T) {
 		mustDecrypt(t, alice, in)
 		o = mustEncrypt(t, alice, omemoTestBare)
 		mustDecrypt(t, bob, o.in())
+		clearPending(t, bob)
 		if _, err := bob.decrypt(o.in()); !errors.Is(err, errOMEMODuplicate) {
 			t.Fatalf("message again: err = %v, want errOMEMODuplicate", err)
 		}
@@ -884,7 +900,7 @@ func TestOMEMO_IKChangedOnKex(t *testing.T) {
 	meet(t, alice, omemoV2, bob)
 	mustEncrypt(t, alice, omemoTestBare)
 	rid := bob.own.DeviceID
-	if err := alice.st.putSession(omemoAxolotl, omemoTestBare, rid, []byte("fake session"), nil, 0, nil); err != nil {
+	if err := alice.st.putSession(omemoAxolotl, omemoTestBare, rid, []byte("fake session"), nil, 0, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	oldIK, err := omemo.CurveIdentity(bob.own.IK.Public())

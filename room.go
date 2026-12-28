@@ -638,7 +638,7 @@ func (c *Client) roomHeldFail(r *mucRoom) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	for _, e := range out {
-		c.emit(MessageError{ID: string(e.key), From: key, Err: &StanzaError{Type: string(stanza.Cancel), Condition: string(stanza.NotAcceptable)}})
+		c.emit(MessageError{ID: string(e.key), From: key, Type: "groupchat", Err: &StanzaError{Type: string(stanza.Cancel), Condition: string(stanza.NotAcceptable)}})
 	}
 }
 

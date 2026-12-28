@@ -272,6 +272,27 @@ func TestXEP0384_5_3_2_BundlePublished(t *testing.T) {
 	}
 }
 
+func TestXEP0384_5_3_2_BundleRepublishedWhenMissing(t *testing.T) {
+	t.Parallel()
+	be := omemo2{}
+	s := newSyncClient(t, be)
+	ch := s.run()
+	s.reply(t, `<items node="`+nsDevices+`">`, "result", itemsReply(nsDevices, listItem(t, be, omemo.ListedDevice{ID: s.ownID()})))
+	s.reply(t, bundleQuery(be, s.ownID()), "error", itemNotFound)
+	s.reply(t, "disco#info", "result", ownDisco(nsPublishOptions))
+	bundle := readPublish(t, s.reply(t, `<publish node="`+nsBundles+`">`, "result", ""))
+	wait(t, ch)
+	s.logHas(t, "event=omemo_bundle_published")
+
+	var got omemo.Bundle
+	if err := xml.Unmarshal([]byte(bundle.Item), &got); err != nil {
+		t.Fatal(err)
+	}
+	if want := s.bundle(t, omemoV2); !reflect.DeepEqual(got.IK, want.IK) {
+		t.Fatalf("got IK %x, want our device's %x", got.IK, want.IK)
+	}
+}
+
 func TestXEP0384_5_3_2_BundleItemID(t *testing.T) {
 	t.Parallel()
 	s, bundle, _ := freshSync(t, omemo2{})

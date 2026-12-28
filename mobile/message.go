@@ -182,6 +182,7 @@ func encodeMessageDisplayed(e bisat.Event) (string, any, bool) {
 type messageErrorEvent struct {
 	ID    string     `json:"id"`
 	From  string     `json:"from"`
+	Type  string     `json:"type,omitempty"`
 	Error *errorJSON `json:"error,omitempty"`
 }
 
@@ -194,7 +195,7 @@ func encodeMessageError(e bisat.Event) (string, any, bool) {
 	if m.Err != nil {
 		ej = newError(m.Err)
 	}
-	return "messageError", messageErrorEvent{ID: m.ID, From: m.From, Error: ej}, true
+	return "messageError", messageErrorEvent{ID: m.ID, From: m.From, Type: m.Type, Error: ej}, true
 }
 
 type chatStateEvent struct {

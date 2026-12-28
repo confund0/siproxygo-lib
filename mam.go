@@ -155,6 +155,7 @@ type mamRun struct {
 	err          error
 	cut          bool
 	hist         bool
+	start        time.Time
 
 	pending  map[pendingKey]pendingAck
 	answered map[pendingKey]bool
@@ -198,18 +199,18 @@ func (r *mamRun) cached() mamRec {
 }
 
 func (c *Client) mamCatchup(ctx context.Context, sess *xmpp.Session, carbons bool) {
-	r := &mamRun{c: c, sess: sess, local: sess.LocalAddr()}
+	r := &mamRun{c: c, sess: sess, local: sess.LocalAddr(), start: time.Now()}
 	done := r.run(ctx)
 	c.endCatchup(sess, done, carbons, r)
 }
 
 func (c *Client) endCatchup(sess *xmpp.Session, done, carbons bool, r *mamRun) {
 	rec := r.cached()
+	complete := done && r.err == nil && rec.GapHigh == ""
 	c.mu.Lock()
 	same := c.sess == sess
 	if same {
 		c.mamDone = sess
-		complete := done && r.err == nil && rec.GapHigh == ""
 		c.log.Debug("catch-up ended", "event", "catchup_ended", "room", "", "count", r.count, "complete", complete, "err", r.err)
 		c.emit(CatchUpEnded{Count: r.count, Complete: complete, Err: r.err})
 		if done {
@@ -239,6 +240,13 @@ func (c *Client) endCatchup(sess *xmpp.Session, done, carbons bool, r *mamRun) {
 	if err := c.omemo.endCatchUp(); err != nil {
 		c.log.Debug("omemo prekeys not flushed", "event", "omemo_prekeys_flush_failed", "err", err)
 	}
+	switch {
+	case complete:
+		c.omemo.sweepPending("", false, r.start)
+	case errors.Is(r.err, ErrNotSupported):
+		c.omemo.sweepPending("", false, time.Now().Add(-omemoPendMaxAge))
+	}
+	c.omemo.sweepPending("", true, time.Now().Add(-omemoPendMaxAge))
 }
 
 func (r *mamRun) run(ctx context.Context) bool {

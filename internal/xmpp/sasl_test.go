@@ -223,6 +223,23 @@ func TestSASL(t *testing.T) {
 	xmpptest.RunFeatureTests(t, saslTestCases[:])
 }
 
+func TestXEP0178_2_ExternalLegacyAuthzid(t *testing.T) {
+	xmpptest.RunFeatureTests(t, []xmpptest.FeatureTestCase{
+		0: {
+			Feature:    xmpp.SASL("", "", xmpp.External("juliet@example.com")),
+			In:         `<success xmlns="urn:ietf:params:xml:ns:xmpp-sasl"/>`,
+			Out:        `<auth xmlns="urn:ietf:params:xml:ns:xmpp-sasl" mechanism="EXTERNAL">anVsaWV0QGV4YW1wbGUuY29t</auth>`,
+			FinalState: xmpp.Authn,
+		},
+		1: {
+			Feature:    xmpp.SASL("", "", xmpp.External("")),
+			In:         `<success xmlns="urn:ietf:params:xml:ns:xmpp-sasl"/>`,
+			Out:        `<auth xmlns="urn:ietf:params:xml:ns:xmpp-sasl" mechanism="EXTERNAL">=</auth>`,
+			FinalState: xmpp.Authn,
+		},
+	})
+}
+
 var twoStep = sasl.Mechanism{
 	Name: "X-TWO-STEP",
 	Start: func(*sasl.Negotiator) (bool, []byte, interface{}, error) {

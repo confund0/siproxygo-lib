@@ -28,6 +28,8 @@ import (
 const (
 	omemoAxolotl = VersionAxolotl
 	omemoV2      = VersionOMEMO2
+
+	omemoSeenWrite = time.Hour
 )
 
 var (
@@ -247,8 +249,11 @@ type omemoManager struct {
 	kick      func()
 	now       func() time.Time
 	keyCheck  time.Duration
+	seen      map[string]map[uint32]omemoSeen
 	log       *slog.Logger
 }
+
+type omemoSeen struct{ last, stored time.Time }
 
 func newOMEMOManager(st omemoStore, bare string, backends []omemoBackend,
 	fetch func(ctx context.Context, v Version, bare string, rid uint32) (omemo.Bundle, error),
@@ -258,7 +263,7 @@ func newOMEMOManager(st omemoStore, bare string, backends []omemoBackend,
 		return nil, err
 	}
 	return &omemoManager{st: st, backends: backends, bare: bare, own: own, fetch: fetch,
-		now: time.Now, keyCheck: omemoKeyCheck, log: st.log}, nil
+		now: time.Now, keyCheck: omemoKeyCheck, seen: map[string]map[uint32]omemoSeen{}, log: st.log}, nil
 }
 
 func (m *omemoManager) maintain(v Version) error {
@@ -1007,12 +1012,13 @@ func (m *omemoManager) emptyMessage(v Version, bare string, rid uint32) (xml.Tok
 }
 
 type omemoIn struct {
-	Sender    string
-	From, To  string
-	Sent      time.Time
-	GroupChat bool
-	CatchUp   bool
-	Elements  map[string][][]byte
+	Sender       string
+	From, To     string
+	ID, OriginID string
+	Sent         time.Time
+	GroupChat    bool
+	CatchUp      bool
+	Elements     map[string][][]byte
 }
 
 type omemoResult struct {
@@ -1029,6 +1035,104 @@ type omemoResult struct {
 	KEX        bool
 
 	KeyMaterial, IV []byte
+
+	Pending []byte
+	Replay  *omemoPending
+}
+
+func (m *omemoManager) loadSeen(bare string) bool {
+	m.mu.Lock()
+	_, ok := m.seen[bare]
+	m.mu.Unlock()
+	if ok {
+		return true
+	}
+	rec, err := m.st.seen(bare)
+	switch {
+	case errors.Is(err, errOMEMORecord):
+		m.log.Debug("omemo seen record bad", "event", "omemo_seen_bad", "jk", m.st.logJK(bare))
+		rec = nil
+	case err != nil:
+		m.log.Debug("omemo seen record load failed", "event", "omemo_seen_load_failed", "jk", m.st.logJK(bare), "err", err)
+		return false
+	}
+	byDev := make(map[uint32]omemoSeen, len(rec))
+	for id, t := range rec {
+		byDev[id] = omemoSeen{last: t, stored: t}
+	}
+	m.mu.Lock()
+	m.seen[bare] = byDev
+	m.mu.Unlock()
+	return true
+}
+
+func (m *omemoManager) lastSeen(bare string, id uint32) time.Time {
+	if !m.loadSeen(bare) {
+		return time.Time{}
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.seen[bare][id].last
+}
+
+func (m *omemoManager) noteSeen(bare string, rid uint32, t time.Time) {
+	now := m.now()
+	if t.IsZero() || t.After(now) || t.UnixMilli() <= 0 {
+
+		t = now
+	}
+	t = time.UnixMilli(t.UnixMilli())
+
+	logSeen := func(action string, err error) {
+		if err != nil {
+			m.log.Debug("omemo device seen", "event", "omemo_device_seen", "jk", m.st.logJK(bare), "device_id", rid, "action", action, "err", err)
+			return
+		}
+		m.log.Debug("omemo device seen", "event", "omemo_device_seen", "jk", m.st.logJK(bare), "device_id", rid, "action", action)
+	}
+
+	if !m.loadSeen(bare) {
+
+		logSeen("load_failed", nil)
+		return
+	}
+
+	m.mu.Lock()
+	byDev := m.seen[bare]
+	e := byDev[rid]
+	if !t.After(e.last) {
+		m.mu.Unlock()
+		logSeen("older", nil)
+		return
+	}
+	e.last = t
+	write := e.stored.IsZero() || t.Sub(e.stored) > omemoSeenWrite
+	byDev[rid] = e
+	var snap map[uint32]time.Time
+	if write {
+		snap = make(map[uint32]time.Time, len(byDev))
+		for id, v := range byDev {
+			snap[id] = v.last
+		}
+	}
+	m.mu.Unlock()
+
+	if !write {
+		logSeen("memory", nil)
+		return
+	}
+	if err := m.st.s.batch([]Op{m.st.seenOp(bare, snap)}); err != nil {
+		logSeen("store_failed", err)
+		return
+	}
+	m.mu.Lock()
+	for id, v := range snap {
+		e := byDev[id]
+		e.stored = v
+		byDev[id] = e
+	}
+	m.mu.Unlock()
+	logSeen("stored", nil)
 }
 
 func (m *omemoManager) decrypt(in omemoIn) (omemoResult, error) {
@@ -1077,6 +1181,15 @@ func (m *omemoManager) decrypt(in omemoIn) (omemoResult, error) {
 	sid, v := e.SID, be.version()
 
 	res = omemoResult{Device: sid, Version: v, Empty: e.Payload == nil}
+
+	room := ""
+	if in.GroupChat {
+		room = in.To
+	}
+	var pendKey []byte
+	if e.Payload != nil {
+		pendKey = m.st.pendKey(in.Sender, room, v, sid, key.Data)
+	}
 
 	var cur omemoSession
 	curBytes, err := m.st.session(v, in.Sender, sid)
@@ -1154,6 +1267,21 @@ func (m *omemoManager) decrypt(in omemoIn) (omemoResult, error) {
 		}
 	}
 	if errors.Is(err, omemo.ErrDuplicate) {
+
+		if pendKey != nil {
+			p, perr := m.st.pending(pendKey)
+			var trust omemoTrust
+			if perr == nil {
+				trust, perr = m.st.trust(in.Sender, p.IK)
+			}
+			switch {
+			case perr == nil:
+				m.log.Debug("omemo message replayed", "event", "omemo_pending_replayed", "jk", m.st.logJK(in.Sender), "device_id", sid, "version", v)
+				return omemoResult{Children: p.Children, Device: sid, Version: v, IK: p.IK, Trust: trust, Pending: pendKey, Replay: &p}, nil
+			case !errors.Is(perr, ErrNotFound):
+				m.log.Debug("omemo pending read failed", "event", "omemo_pending_read_failed", "jk", m.st.logJK(in.Sender), "device_id", sid, "version", v, "err", perr)
+			}
+		}
 		return fail(errOMEMODuplicate)
 	}
 	if err != nil {
@@ -1215,17 +1343,51 @@ func (m *omemoManager) decrypt(in omemoIn) (omemoResult, error) {
 	if err != nil {
 		return fail(err)
 	}
-	if err := m.st.putSession(v, in.Sender, sid, state, newPrev, d.UsedPreKey, hide); err != nil {
+	var pend *Op
+	if e.Payload != nil {
+		op := m.st.pendingOp(pendKey, omemoPending{Written: m.now(), ID: in.ID, OriginID: in.OriginID,
+			Device: sid, Version: v, IK: ik, Children: res.Children})
+		pend = &op
+		res.Pending = pendKey
+	}
+	if err := m.st.putSession(v, in.Sender, sid, state, newPrev, d.UsedPreKey, hide, pend); err != nil {
 		return fail(err)
 	}
 
 	if err := m.st.setLearned(in.Sender, sid, v, ik); err != nil {
 		m.log.Debug("omemo version not learned", "event", "omemo_version_learn_skipped", "jk", m.st.logJK(in.Sender), "device_id", sid, "version", v, "reason", "store", "err", err)
 	}
+	m.noteSeen(in.Sender, sid, in.Sent)
 	if res.Trust, err = m.st.trust(in.Sender, ik); err != nil {
 		return fail(err)
 	}
 	return res, nil
+}
+
+func (m *omemoManager) dropPending(key []byte) {
+	if err := m.st.deletePending(key); err != nil {
+		m.log.Debug("omemo pending delete failed", "event", "omemo_pending_delete_failed", "err", err)
+		return
+	}
+	m.log.Debug("omemo pending deleted", "event", "omemo_pending_deleted")
+}
+
+func (m *omemoManager) sweepPending(room string, allRooms bool, before time.Time) {
+	scope, prefix := "account", m.st.pendPrefix("")
+	switch {
+	case allRooms:
+		scope, prefix = "rooms", []byte(omemoPendPrefix+"r")
+	case room != "":
+		scope, prefix = "room", m.st.pendPrefix(room)
+	}
+	n, err := m.st.sweepPending(prefix, before)
+	if err != nil {
+		m.log.Debug("omemo pending sweep failed", "event", "omemo_pending_sweep_failed", "err", err)
+		return
+	}
+	if n > 0 {
+		m.log.Debug("omemo pending swept", "event", "omemo_pending_swept", "scope", scope, "n", n)
+	}
 }
 
 func (m *omemoManager) resetSession(ctx context.Context, bare string, rid uint32) ([]Version, error) {
@@ -1287,7 +1449,7 @@ func (m *omemoManager) resetSession(ctx context.Context, bare string, rid uint32
 		if err != nil {
 			return done, err
 		}
-		if err := m.st.putSession(v, bare, rid, state, newPrev, 0, nil); err != nil {
+		if err := m.st.putSession(v, bare, rid, state, newPrev, 0, nil, nil); err != nil {
 			return done, err
 		}
 		m.log.Debug("omemo session reset", "event", "omemo_session_reset", "jk", m.st.logJK(bare), "device_id", rid, "version", v)

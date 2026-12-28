@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"cmp"
 	"crypto/ecdh"
+	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
@@ -30,10 +31,13 @@ const (
 	omemoSessPrefix     = "sess/"
 	omemoDevPrefix      = "dev/"
 	omemoTrustPrefix    = "trust/"
+	omemoSeenPrefix     = "seen/"
+	omemoPendPrefix     = "pend/"
 
 	omemoNewPreKeys      = 100
 	omemoMaxID           = 1<<31 - 1
 	omemoMaxPrevSessions = 40
+	omemoPendMaxAge      = 30 * 24 * time.Hour
 
 	omemoSPKPeriod = 7 * 24 * time.Hour
 	omemoKeyCheck  = 24 * time.Hour
@@ -154,6 +158,26 @@ func (s omemoStore) devKey(bare string) []byte {
 	return append([]byte(omemoDevPrefix), s.s.jidKey(bare)...)
 }
 
+func (s omemoStore) seenKey(bare string) []byte {
+	return append([]byte(omemoSeenPrefix), s.s.jidKey(bare)...)
+}
+
+func (s omemoStore) pendPrefix(room string) []byte {
+	if room == "" {
+		return []byte(omemoPendPrefix + "a")
+	}
+	return append([]byte(omemoPendPrefix+"r"), s.s.jidKey(room)...)
+}
+
+func (s omemoStore) pendKey(sender, room string, v Version, sid uint32, keyData []byte) []byte {
+	h := sha256.New()
+	h.Write(s.s.jidKey(sender))
+	h.Write([]byte{byte(v)})
+	h.Write(binary.BigEndian.AppendUint32(nil, sid))
+	h.Write(keyData)
+	return h.Sum(s.pendPrefix(room))
+}
+
 func (s omemoStore) logJK(bare string) string { return hex.EncodeToString(s.s.jidKey(bare)) }
 
 func (s omemoStore) trustPrefix(bare string) []byte {
@@ -249,10 +273,13 @@ func (s omemoStore) prevSessionsOp(v Version, bare string, rid uint32, prev [][]
 	return omemoPut(s.prevSessKey(v, bare, rid), b)
 }
 
-func (s omemoStore) putSession(v Version, bare string, rid uint32, b []byte, prev [][]byte, usedPreKey uint32, hide []byte) error {
+func (s omemoStore) putSession(v Version, bare string, rid uint32, b []byte, prev [][]byte, usedPreKey uint32, hide []byte, pend *Op) error {
 	ops := []Op{omemoPut(s.sessKey(v, bare, rid), b)}
 	if prev != nil {
 		ops = append(ops, s.prevSessionsOp(v, bare, rid, prev))
+	}
+	if pend != nil {
+		ops = append(ops, *pend)
 	}
 	if usedPreKey != 0 {
 		hk := verIDKey(omemoHiddenPKPrefix, v, usedPreKey)
@@ -555,6 +582,124 @@ func (s omemoStore) devicesOp(bare string, devs []omemoDevice) Op {
 	return omemoPut(s.devKey(bare), b)
 }
 
+func (s omemoStore) seen(bare string) (map[uint32]time.Time, error) {
+	b, err := s.get(s.seenKey(bare))
+	if errors.Is(err, ErrNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	r := recordReader{b: b}
+	n := r.uvarint()
+
+	out := make(map[uint32]time.Time)
+	last := int64(-1)
+	for i := uint64(0); i < n && !r.bad; i++ {
+		rid := r.u32()
+		ms := r.u64()
+		if ms == 0 || int64(rid) <= last {
+			r.bad = true
+			break
+		}
+		out[rid] = time.UnixMilli(int64(ms))
+		last = int64(rid)
+	}
+	if r.bad || len(r.b) != 0 {
+		return nil, recordErr()
+	}
+	return out, nil
+}
+
+func (s omemoStore) seenOp(bare string, seen map[uint32]time.Time) Op {
+	ids := make([]uint32, 0, len(seen))
+	for id, t := range seen {
+		if !t.IsZero() {
+			ids = append(ids, id)
+		}
+	}
+	slices.Sort(ids)
+	b := binary.AppendUvarint(nil, uint64(len(ids)))
+	for _, id := range ids {
+		b = binary.BigEndian.AppendUint32(b, id)
+		b = binary.BigEndian.AppendUint64(b, uint64(seen[id].UnixMilli()))
+	}
+	return omemoPut(s.seenKey(bare), b)
+}
+
+type omemoPending struct {
+	Written      time.Time
+	ID, OriginID string
+	Device       uint32
+	Version      Version
+	IK           []byte
+	Children     []byte
+}
+
+func (s omemoStore) pendingOp(key []byte, p omemoPending) Op {
+	b := binary.BigEndian.AppendUint64(nil, uint64(p.Written.UnixMilli()))
+	b = binary.AppendUvarint(b, uint64(len(p.ID)))
+	b = append(b, p.ID...)
+	b = binary.AppendUvarint(b, uint64(len(p.OriginID)))
+	b = append(b, p.OriginID...)
+	b = binary.BigEndian.AppendUint32(b, p.Device)
+	b = append(b, byte(p.Version))
+	b = binary.AppendUvarint(b, uint64(len(p.IK)))
+	b = append(b, p.IK...)
+	b = binary.AppendUvarint(b, uint64(len(p.Children)))
+	b = append(b, p.Children...)
+	return omemoPut(key, b)
+}
+
+func (s omemoStore) pending(key []byte) (omemoPending, error) {
+	b, err := s.get(key)
+	if err != nil {
+		return omemoPending{}, err
+	}
+	return decodePending(b)
+}
+
+func decodePending(b []byte) (omemoPending, error) {
+	r := recordReader{b: b}
+	ms := r.u64()
+	id := string(r.bytes())
+	originID := string(r.bytes())
+	device := r.u32()
+	ver := Version(r.u8())
+	ik := r.bytes()
+	children := r.bytes()
+	if r.bad || len(r.b) != 0 || ms == 0 || (ver != VersionAxolotl && ver != VersionOMEMO2) || len(ik) != 32 {
+		return omemoPending{}, recordErr()
+	}
+	return omemoPending{
+		Written: time.UnixMilli(int64(ms)), ID: id, OriginID: originID,
+		Device: device, Version: ver, IK: ik, Children: children,
+	}, nil
+}
+
+func (s omemoStore) deletePending(key []byte) error {
+	return s.s.batch([]Op{{NS: []byte(omemoNS), Key: key, Delete: true}})
+}
+
+func (s omemoStore) sweepPending(prefix []byte, before time.Time) (int, error) {
+	var ops []Op
+	for kv, err := range s.s.scanRange([]byte(omemoNS), prefix, prefixEnd(prefix)) {
+		if err != nil {
+			return 0, err
+		}
+		if p, perr := decodePending(kv.Value); perr != nil || p.Written.Before(before) {
+			ops = append(ops, Op{NS: []byte(omemoNS), Key: kv.Key, Delete: true})
+		}
+	}
+	if len(ops) == 0 {
+		return 0, nil
+	}
+	if err := s.s.batch(ops); err != nil {
+		return 0, err
+	}
+	return len(ops), nil
+}
+
 type recordReader struct {
 	b   []byte
 	bad bool
@@ -580,6 +725,13 @@ func (r *recordReader) u8() byte {
 func (r *recordReader) u32() uint32 {
 	if p := r.take(4); p != nil {
 		return binary.BigEndian.Uint32(p)
+	}
+	return 0
+}
+
+func (r *recordReader) u64() uint64 {
+	if p := r.take(8); p != nil {
+		return binary.BigEndian.Uint64(p)
 	}
 	return 0
 }
@@ -909,6 +1061,16 @@ func (s omemoStore) setTrust(bare string, rid uint32, t omemoTrust) error {
 	i, found := findDevice(devs, rid)
 	if !found || devs[i].IK == nil {
 		return errOMEMOUnknownDevice
+	}
+	if t == trustUndecided {
+		cur, err := s.trust(bare, devs[i].IK)
+		if err != nil {
+			return err
+		}
+		if cur == trustHeld {
+			s.log.Debug("omemo trust kept held", "event", "omemo_trust_held_kept", "jk", s.logJK(bare), "device_id", rid)
+			return nil
+		}
 	}
 	if err := s.s.batch([]Op{s.trustOp(bare, devs[i].IK, t)}); err != nil {
 		return err

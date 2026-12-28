@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"time"
 
 	"github.com/confund0/siproxygo-lib/internal/omemo"
 	"github.com/confund0/siproxygo-lib/internal/xmpp/jid"
@@ -52,6 +53,7 @@ type Device struct {
 	Trust       Trust
 	Active      bool
 	Label       string
+	LastSeen    time.Time
 }
 
 func (c *Client) OwnFingerprint() string {
@@ -402,7 +404,7 @@ func (m *omemoManager) publicDevices(bare string) ([]Device, error) {
 
 func (m *omemoManager) publicDevice(bare string, d omemoDevice) (Device, error) {
 	own := m.ownDev()
-	pd := Device{JID: bare, ID: d.ID, Active: slices.ContainsFunc(d.Versions, func(e omemoEntry) bool { return e.Active }), Label: m.st.cachedLabel(bare, d)}
+	pd := Device{JID: bare, ID: d.ID, Active: slices.ContainsFunc(d.Versions, func(e omemoEntry) bool { return e.Active }), Label: m.st.cachedLabel(bare, d), LastSeen: m.lastSeen(bare, d.ID)}
 	if bare == m.bare && d.ID == own.DeviceID {
 
 		pd.Label = m.label

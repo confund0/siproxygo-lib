@@ -347,12 +347,20 @@ func (c *Client) receiveEncrypted(base MessageReceived, lang string, msg *msgXML
 	if sent.IsZero() {
 		sent = time.Now()
 	}
-	res, err := c.decrypt(omemoIn{Sender: sender, From: omemoFrom, To: omemoTo, Sent: sent, GroupChat: groupChat, CatchUp: catchUp, Elements: elems})
+	res, err := c.decrypt(omemoIn{Sender: sender, From: omemoFrom, To: omemoTo, ID: id, OriginID: base.OriginID, Sent: sent, GroupChat: groupChat, CatchUp: catchUp, Elements: elems})
 	if err == nil && res.UsedPreKey != 0 {
 
 		c.kickOMEMO()
 	}
-	c.afterReceive(sender, res, err)
+	if res.Replay != nil {
+
+		base.ID, base.OriginID, id = res.Replay.ID, res.Replay.OriginID, res.Replay.ID
+	} else {
+		c.afterReceive(sender, res, err)
+	}
+	if res.Pending != nil {
+		defer c.releasePending(res.Pending, base)
+	}
 	switch {
 	case errors.Is(err, errOMEMODuplicate), errors.Is(err, errOMEMOReflected), err != nil && res.Empty:
 
@@ -494,6 +502,19 @@ func (c *Client) decrypt(in omemoIn) (omemoResult, error) {
 	c.decryptSlots <- struct{}{}
 	defer func() { <-c.decryptSlots }()
 	return c.omemo.decrypt(in)
+}
+
+func (c *Client) releasePending(key []byte, base MessageReceived) {
+	keys := map[Key]bool{}
+	if base.Type == "groupchat" {
+		keys[roomKey(base.From)] = true
+	} else {
+		for _, s := range []string{base.From, base.To} {
+			bare, _, _ := strings.Cut(s, "/")
+			keys[Key{Kind: KeyJID, JID: bare}] = true
+		}
+	}
+	c.afterEvents(keys, func() { c.omemo.dropPending(key) })
 }
 
 type omemoExtra struct {

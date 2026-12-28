@@ -20,16 +20,21 @@ type deviceJSON struct {
 	Trust       string `json:"trust"`
 	Active      bool   `json:"active"`
 	Label       string `json:"label,omitempty"`
+	LastSeen    int64  `json:"lastSeen,omitempty"`
 }
 
 func deviceToJSON(d bisat.Device) deviceJSON {
-	return deviceJSON{
+	j := deviceJSON{
 		ID:          int(d.ID),
 		Fingerprint: d.Fingerprint,
 		Trust:       d.Trust.String(),
 		Active:      d.Active,
 		Label:       d.Label,
 	}
+	if !d.LastSeen.IsZero() {
+		j.LastSeen = d.LastSeen.UnixMilli()
+	}
+	return j
 }
 
 func devicesToJSON(devs []bisat.Device) []deviceJSON {

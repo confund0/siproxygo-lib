@@ -274,6 +274,10 @@ type dialConfig struct {
 	pin       string
 }
 
+func hasClientCert(cfg *tls.Config) bool {
+	return cfg != nil && (len(cfg.Certificates) > 0 || cfg.GetClientCertificate != nil)
+}
+
 func newBase(j jid.JID, dc dialConfig, log *slog.Logger, trace io.Writer) (*Client, error) {
 	pin, err := parsePin(dc.pin)
 	if err != nil {
@@ -346,8 +350,8 @@ func newBase(j jid.JID, dc dialConfig, log *slog.Logger, trace io.Writer) (*Clie
 }
 
 func New(cfg Config) (*Client, error) {
-	if cfg.JID == "" || cfg.Password == "" {
-		return nil, fmt.Errorf("bisat: JID and Password are required: %w", ErrInvalidArgument)
+	if cfg.JID == "" || cfg.Password == "" && !hasClientCert(cfg.TLS) {
+		return nil, fmt.Errorf("bisat: JID and a Password or a TLS client certificate are required: %w", ErrInvalidArgument)
 	}
 	j, err := jid.Parse(cfg.JID)
 	if err != nil {
@@ -576,6 +580,9 @@ func (c *Client) connect(ctx context.Context, run *connectRun) error {
 		if errors.Is(err, ErrAuth) {
 			c.stopRetry("auth")
 		}
+		if errors.Is(err, ErrClientCert) {
+			c.stopRetry("client_cert")
+		}
 		if c.retry == nil {
 			c.setState(StateFailed, err)
 			return err
@@ -777,6 +784,33 @@ func (c *Client) dialTLS(ctx context.Context, t target) (conn net.Conn, cfg *tls
 	return conn, cfg, verified, stop, nil
 }
 
+func (c *Client) saslMechanisms(pw string) []sasl.Mechanism {
+	var mechanisms []sasl.Mechanism
+	switch {
+	case pw != "":
+		mechanisms = []sasl.Mechanism{sasl.ScramSha256Plus, sasl.ScramSha256}
+		if c.allowSHA1 {
+			mechanisms = append(mechanisms, sasl.ScramSha1Plus, sasl.ScramSha1)
+		}
+	case hasClientCert(c.tls):
+		mechanisms = []sasl.Mechanism{xmpp.External("")}
+	}
+
+	for i, m := range mechanisms {
+		start := m.Start
+		mechanisms[i].Start = func(n *sasl.Negotiator) (bool, []byte, any, error) {
+			c.log.Debug("sasl mechanism chosen", "event", "sasl", "mech", m.Name)
+			return start(n)
+		}
+	}
+	names := make([]string, len(mechanisms))
+	for i, m := range mechanisms {
+		names[i] = m.Name
+	}
+	c.log.Debug("sasl mechanisms", "event", "sasl_mechs", "mechs", strings.Join(names, " "))
+	return mechanisms
+}
+
 func (c *Client) open(ctx context.Context, t target) (*xmpp.Session, error) {
 	conn, cfg, verified, stop, err := c.dialTLS(ctx, t)
 	if err != nil {
@@ -788,18 +822,7 @@ func (c *Client) open(ctx context.Context, t target) (*xmpp.Session, error) {
 	sm := c.sm
 	pw := c.password
 	c.mu.Unlock()
-	mechanisms := []sasl.Mechanism{sasl.ScramSha256Plus, sasl.ScramSha256}
-	if c.allowSHA1 {
-		mechanisms = append(mechanisms, sasl.ScramSha1Plus, sasl.ScramSha1)
-	}
-
-	for i, m := range mechanisms {
-		start := m.Start
-		mechanisms[i].Start = func(n *sasl.Negotiator) (bool, []byte, any, error) {
-			c.log.Debug("sasl mechanism chosen", "event", "sasl", "mech", m.Name)
-			return start(n)
-		}
-	}
+	mechanisms := c.saslMechanisms(pw)
 	features := []xmpp.StreamFeature{xmpp.StartTLS(cfg)}
 	if !c.noSASL2 {
 		features = append(features, xmpp.SASL2(c.sasl2Config(mechanisms, sm, pw)))
@@ -826,6 +849,11 @@ func (c *Client) open(ctx context.Context, t target) (*xmpp.Session, error) {
 		if ctx.Err() != nil {
 			return nil, fmt.Errorf("bisat: connect: %w", ctx.Err())
 		}
+		if ac, ok := clientCertAlert(err); ok {
+			c.log.Debug("client cert refused", "event", "client_cert_refused", "alert", int(ac), "name", alertName(ac))
+
+			return nil, fmt.Errorf("bisat: connect: %w: %w%.0w", ErrClientCert, ac, err)
+		}
 		var fe xmpp.SASLError
 		if errors.As(err, &fe) {
 			return nil, &AuthError{Condition: fe.Condition.String(), Text: fe.Text}
@@ -847,6 +875,18 @@ func (c *Client) open(ctx context.Context, t target) (*xmpp.Session, error) {
 }
 
 func (c *Client) setup(ctx context.Context, sess *xmpp.Session) error {
+
+	bound := sess.LocalAddr().Bare()
+	want := c.jid.Bare()
+	if !bound.Equal(want) {
+		c.log.Debug("bound jid mismatch", "event", "bound_jid_mismatch", "bound", bound.String(), "want", want.String())
+		c.mu.Lock()
+		c.sm.FailWaiters(xmpp.ErrOutputStreamClosed)
+		c.sm = c.newSM()
+		c.nextSMGen()
+		c.mu.Unlock()
+		return fmt.Errorf("%w: bound JID %s does not match configured %s", ErrAuth, bound, want)
+	}
 	if sess.SMResumed() {
 		c.log.Debug("resumed, no roster get and presence", "event", "sm_resume_skipped_start")
 		c.mu.Lock()
@@ -1545,8 +1585,12 @@ func (c *Client) message(local jid.JID, m *topMsgXML, ack func(to jid.JID, id st
 		}
 		se := newStanzaError(m.Err)
 		c.log.Debug("message error", "event", "message_error", "id", m.ID, "condition", se.Condition)
+		typ := ""
+		if bare := roomOf(from); bare == from && c.roomKnown(bare) {
+			typ = "groupchat"
+		}
 		c.mu.Lock()
-		c.emit(MessageError{ID: m.ID, From: from, Err: se})
+		c.emit(MessageError{ID: m.ID, From: from, Type: typ, Err: se})
 		c.mu.Unlock()
 		c.roomErrorPing(m.From, se.Condition)
 		return
@@ -2160,7 +2204,7 @@ func (l *listener) push(c *Client, k Key, e Event) {
 	})
 }
 
-func (c *Client) flushEvents(ctx context.Context, keys map[Key]bool) error {
+func (c *Client) afterEvents(keys map[Key]bool, done func()) {
 	c.mu.Lock()
 	ls := c.listeners
 	c.mu.Unlock()
@@ -2174,7 +2218,30 @@ func (c *Client) flushEvents(ctx context.Context, keys map[Key]bool) error {
 		}
 		l.mu.Unlock()
 	}
-	return flushAll(ctx, lanes)
+	if len(lanes) == 0 {
+		done()
+		return
+	}
+	var left atomic.Int32
+	left.Store(int32(len(lanes)))
+	for _, ln := range lanes {
+		ln.push(func() {
+			if left.Add(-1) == 0 {
+				done()
+			}
+		})
+	}
+}
+
+func (c *Client) flushEvents(ctx context.Context, keys map[Key]bool) error {
+	done := make(chan struct{})
+	c.afterEvents(keys, func() { close(done) })
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 func (c *Client) deliver(h func(Event), e Event) {

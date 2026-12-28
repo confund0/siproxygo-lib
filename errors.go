@@ -21,6 +21,8 @@ var (
 
 	ErrAuth = errors.New("bisat: authentication failed")
 
+	ErrClientCert = errors.New("bisat: client certificate refused")
+
 	ErrNoMechanism = fmt.Errorf("%w: no matching SASL mechanism", ErrAuth)
 
 	ErrNotSupported = errors.New("bisat: not supported by the server")

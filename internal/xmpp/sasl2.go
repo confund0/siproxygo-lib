@@ -569,7 +569,7 @@ func writeSASL2Authenticate(w xmlstream.TokenWriter, mechanism string, resp []by
 		return err
 	}
 
-	if len(resp) > 0 {
+	if resp != nil {
 		if err := writeSASL2Base64Elem(w, NSSASL2, "initial-response", resp); err != nil {
 			return err
 		}

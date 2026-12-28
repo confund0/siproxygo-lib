@@ -1980,6 +1980,9 @@ func TestXEP0045_HeldMessagesRejoinFails(t *testing.T) {
 			if e.From != testRoom || e.Err.Condition != "not-acceptable" || e.Err.Type != "cancel" || e.ID != id1 && e.ID != id2 {
 				t.Fatalf("got %+v, want cancel/not-acceptable from the room", e)
 			}
+			if e.Type != "groupchat" || eventKey(e) != roomKey(testRoom) {
+				t.Fatalf("got Type %q key %+v, want groupchat and the room key", e.Type, eventKey(e))
+			}
 			errs[e.ID] = true
 		}
 	}

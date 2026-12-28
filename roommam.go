@@ -32,9 +32,10 @@ func (c *Client) roomCatchup(ctx context.Context, sess *xmpp.Session, r *mucRoom
 	c.roomsMu.Lock()
 	opts := r.opts
 	c.roomsMu.Unlock()
-	run := &mamRun{c: c, sess: sess, local: sess.LocalAddr(), room: r, gen: gen, opts: opts, left: mamRoomMaxCount}
+	run := &mamRun{c: c, sess: sess, local: sess.LocalAddr(), room: r, gen: gen, opts: opts, left: mamRoomMaxCount, start: time.Now()}
 	done := run.run(ctx)
 	rec := run.cached()
+	complete := done && run.err == nil && !run.cut && rec.GapHigh == ""
 	c.mu.Lock()
 	c.roomsMu.Lock()
 	ok := c.sess == sess && c.rooms[r.jid.String()] == r && r.gen == gen
@@ -43,11 +44,13 @@ func (c *Client) roomCatchup(ctx context.Context, sess *xmpp.Session, r *mucRoom
 	}
 	c.roomsMu.Unlock()
 	if ok {
-		complete := done && run.err == nil && !run.cut && rec.GapHigh == ""
 		c.log.Debug("catch-up ended", "event", "catchup_ended", "room", r.jid.String(), "count", run.count, "complete", complete, "err", run.err)
 		c.emit(CatchUpEnded{Room: r.jid.String(), Count: run.count, Complete: complete, Err: run.err})
 	}
 	c.mu.Unlock()
+	if ok && complete {
+		c.omemo.sweepPending(r.jid.String(), false, run.start)
+	}
 	if ok && done {
 		c.log.Debug("room mam catch-up done", "event", "room_mam_done", "room", r.jid.String(), "probe", run.probe, "pages", run.asked, "count", run.count)
 	}

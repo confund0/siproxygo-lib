@@ -195,6 +195,39 @@ func TestXEP0388_2_2_Base64NoWhitespace(t *testing.T) {
 	}
 }
 
+func TestXEP0178_2_ExternalSASL2Authzid(t *testing.T) {
+	cfg := xmpp.SASL2Config{Mechanisms: []sasl.Mechanism{xmpp.External("juliet@example.com")}}
+	_, written, _, err := runSASL2(t, cfg, sasl2Auth([]string{"EXTERNAL"}, nil, false), `<success xmlns='urn:xmpp:sasl:2'/>`)
+	if err != nil {
+		t.Fatalf("negotiate: %v", err)
+	}
+	if !strings.Contains(written, `mechanism="EXTERNAL"`) {
+		t.Errorf("want mechanism=\"EXTERNAL\", got %q", written)
+	}
+	if !strings.Contains(written, ">anVsaWV0QGV4YW1wbGUuY29t</initial-response>") {
+		t.Errorf("want the authzid initial-response, got %q", written)
+	}
+
+	cfgEmpty := xmpp.SASL2Config{Mechanisms: []sasl.Mechanism{xmpp.External("")}}
+	_, writtenEmpty, _, err := runSASL2(t, cfgEmpty, sasl2Auth([]string{"EXTERNAL"}, nil, false), `<success xmlns='urn:xmpp:sasl:2'/>`)
+	if err != nil {
+		t.Fatalf("negotiate: %v", err)
+	}
+	if !strings.Contains(writtenEmpty, `<initial-response xmlns="urn:xmpp:sasl:2"></initial-response>`) &&
+		!strings.Contains(writtenEmpty, `<initial-response xmlns="urn:xmpp:sasl:2"/>`) {
+		t.Errorf("want an empty initial-response, got %q", writtenEmpty)
+	}
+
+	cfgNil := xmpp.SASL2Config{Mechanisms: []sasl.Mechanism{sasl2NoInitial}}
+	_, writtenNil, _, err := runSASL2(t, cfgNil, sasl2Auth([]string{sasl2NoInitial.Name}, nil, false), `<success xmlns='urn:xmpp:sasl:2'/>`)
+	if err != nil {
+		t.Fatalf("negotiate: %v", err)
+	}
+	if strings.Contains(writtenNil, "initial-response") {
+		t.Errorf("want no initial-response element for a nil first response, got %q", writtenNil)
+	}
+}
+
 func TestXEP0388_2_3_UserAgent(t *testing.T) {
 	cfg := xmpp.SASL2Config{
 		Mechanisms: []sasl.Mechanism{sasl2OneStep},

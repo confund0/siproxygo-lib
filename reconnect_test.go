@@ -307,6 +307,17 @@ func TestReconnect_NoMechanismStops(t *testing.T) {
 	s.quiet(t, 300*time.Millisecond)
 }
 
+func TestReconnect_ClientCertStops(t *testing.T) {
+	t.Parallel()
+	s := newRetryStub(t)
+	peer1 := s.connect(t)
+	s.res <- openResult{err: fmt.Errorf("%w: %w", ErrClientCert, tls.AlertError(48))}
+	peer1.Close()
+	s.wantStates(t, StateDisconnected, StateConnecting, StateFailed)
+	s.waitOpen(t)
+	s.quiet(t, 300*time.Millisecond)
+}
+
 func TestReconnect_CloseDuringWait(t *testing.T) {
 	t.Parallel()
 	s := newRetryStub(t)

@@ -62,7 +62,6 @@ func TestParseConfig_Errors(t *testing.T) {
 		"bad json":            `{"jid":`,
 		"missing jid":         `{"password":"p","storePath":"s","storeKey":"` + validKey() + `"}`,
 		"invalid jid":         `{"jid":"not a jid","password":"p","storePath":"s","storeKey":"` + validKey() + `"}`,
-		"missing password":    `{"jid":"a@b","storePath":"s","storeKey":"` + validKey() + `"}`,
 		"missing storePath":   `{"jid":"a@b","password":"p","storeKey":"` + validKey() + `"}`,
 		"missing storeKey":    `{"jid":"a@b","password":"p","storePath":"s"}`,
 		"storeKey not base64": `{"jid":"a@b","password":"p","storePath":"s","storeKey":"!!!"}`,
@@ -310,7 +309,8 @@ func TestErrorCode(t *testing.T) {
 		{"several resources", &bisat.ResourcesError{JIDs: []string{"bob@localhost/a"}}, "severalResources"},
 		{"transfer ended, wrapped", fmt.Errorf("bisat: send file: %w", &bisat.TransferEndedError{Reason: bisat.ReasonDecline}), "transferEnded"},
 		{"tlsCert", fmt.Errorf("x: %w", &bisat.CertError{SPKI: "ab", Err: &tls.CertificateVerificationError{Err: x509.UnknownAuthorityError{}}}), "tlsCert"},
-		{"tls", x509.HostnameError{}, "tls"},
+		{"clientCert", fmt.Errorf("bisat: connect: %w: %w", bisat.ErrClientCert, tls.AlertError(48)), "clientCert"},
+		{"tls", x509.HostnameError{Certificate: &x509.Certificate{}, Host: "localhost"}, "tls"},
 		{"other", errors.New("boom"), "net"},
 	}
 	for _, c := range cases {

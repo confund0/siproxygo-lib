@@ -74,6 +74,9 @@ func eventKey(e Event) Key {
 		}
 		return jidKey(e.From)
 	case MessageError:
+		if e.Type == "groupchat" {
+			return roomKey(e.From)
+		}
 		return jidKey(e.From)
 	case MessageDelivered:
 		return jidKey(e.From)
@@ -311,6 +314,7 @@ type DecryptFailed struct {
 
 type MessageError struct {
 	ID, From string
+	Type     string
 	Err      *StanzaError
 }
 

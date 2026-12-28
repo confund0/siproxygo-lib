@@ -9,6 +9,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
+	"strings"
 	"time"
 
 	"github.com/confund0/siproxygo-lib"
@@ -158,6 +160,8 @@ func errorCode(err error) string {
 		return "invitePage"
 	case errors.Is(err, bisat.ErrNoInviteLink):
 		return "noInviteLink"
+	case errors.Is(err, bisat.ErrClientCert):
+		return "clientCert"
 	}
 	var re *bisat.ResourcesError
 	if errors.As(err, &re) {
@@ -179,6 +183,9 @@ func errorCode(err error) string {
 	if errors.As(err, &ste) {
 		return "stream"
 	}
+	if errors.Is(err, errClientKey) || strings.Contains(err.Error(), errClientKey.Error()) {
+		return "clientKey"
+	}
 	var certError *bisat.CertError
 	if errors.As(err, &certError) {
 		return "tlsCert"
@@ -188,8 +195,10 @@ func errorCode(err error) string {
 	var authErr x509.UnknownAuthorityError
 	var invErr x509.CertificateInvalidError
 	var recErr tls.RecordHeaderError
+	var opErr *net.OpError
 	if errors.As(err, &certErr) || errors.As(err, &hostErr) || errors.As(err, &authErr) ||
-		errors.As(err, &invErr) || errors.As(err, &recErr) {
+		errors.As(err, &invErr) || errors.As(err, &recErr) ||
+		(errors.As(err, &opErr) && opErr.Op == "remote error") {
 		return "tls"
 	}
 	return "net"

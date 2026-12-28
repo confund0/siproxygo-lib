@@ -359,6 +359,9 @@ func TestRFC6120_8_3_MessageErrorEvent(t *testing.T) {
 		if !ok || got.ID != want.ID || got.From != want.From || got.Err == nil || *got.Err != *want.Err {
 			t.Fatalf("got %#v, want %+v with %+v", got, want, *want.Err)
 		}
+		if got.Type != "" || eventKey(got) != (Key{Kind: KeyJID, JID: "bob@example.net"}) {
+			t.Fatalf("got Type %q key %+v, want \"\" and the JID key (a 1:1 error)", got.Type, eventKey(got))
+		}
 	}
 	if s := (&StanzaError{Condition: "item-not-found", Text: "no"}).Error(); s != "item-not-found: no" {
 		t.Errorf("Error() = %q, want item-not-found: no", s)
@@ -368,6 +371,40 @@ func TestRFC6120_8_3_MessageErrorEvent(t *testing.T) {
 	}
 	if out := buf.String(); !strings.Contains(out, "event=message_error") || strings.Contains(out, "secret-body") {
 		t.Fatalf("log wants a message_error line and no body:\n%s", out)
+	}
+}
+
+func TestXEP0045_MessageErrorRoomType(t *testing.T) {
+	t.Parallel()
+	ch := make(chan Event, 4)
+	cfg := testConfig()
+	cfg.OnEvent = func(e Event) { ch <- e }
+	c, err := New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.roomsMu.Lock()
+	c.rooms[testRoom] = &mucRoom{jid: jid.MustParse(testRoom), nick: "alice", state: RoomStateJoined}
+	c.roomsMu.Unlock()
+
+	feed(t, c, `<message xmlns="jabber:client" id="m1" type="error" from="`+testRoom+`">`+
+		`<error type="cancel"><not-acceptable xmlns="urn:ietf:params:xml:ns:xmpp-stanzas"/></error></message>`)
+	got, ok := waitEvent(t, ch).(MessageError)
+	if !ok || got.Type != "groupchat" {
+		t.Fatalf("got %#v, want Type groupchat", got)
+	}
+	if k := eventKey(got); k != roomKey(testRoom) {
+		t.Fatalf("key %+v, want the room key", k)
+	}
+
+	feed(t, c, `<message xmlns="jabber:client" id="m2" type="error" from="`+testRoom+`/bob">`+
+		`<error type="cancel"><not-acceptable xmlns="urn:ietf:params:xml:ns:xmpp-stanzas"/></error></message>`)
+	got, ok = waitEvent(t, ch).(MessageError)
+	if !ok || got.Type != "" {
+		t.Fatalf("got %#v, want Type \"\" for a room PM error", got)
+	}
+	if k := eventKey(got); k != (Key{Kind: KeyJID, JID: testRoom}) {
+		t.Fatalf("key %+v, want the JID key", k)
 	}
 }
 

@@ -51,6 +51,33 @@ func TestEncodeOMEMOEvent_Devices(t *testing.T) {
 	}
 }
 
+func TestEncodeOMEMOEvent_DevicesLastSeen(t *testing.T) {
+	_, payload, ok := encodeOMEMOEvent(bisat.DevicesChanged{
+		JID: "bob@localhost",
+		Devices: []bisat.Device{
+			{JID: "bob@localhost", ID: 7, LastSeen: time.UnixMilli(1767225600123)},
+			{JID: "bob@localhost", ID: 8},
+		},
+	})
+	if !ok {
+		t.Fatal("ok = false")
+	}
+	b, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	parts := strings.SplitN(string(b), `"id":8`, 2)
+	if len(parts) != 2 {
+		t.Fatalf("json %s missing device 8", b)
+	}
+	if !strings.Contains(parts[0], `"lastSeen":1767225600123`) {
+		t.Fatalf("json %s missing lastSeen for device 7", b)
+	}
+	if strings.Contains(parts[1], `"lastSeen"`) {
+		t.Fatalf("json %s has a lastSeen key for device 8 (never seen)", b)
+	}
+}
+
 func TestEncodeOMEMOEvent_KeyMismatch(t *testing.T) {
 	kind, payload, ok := encodeOMEMOEvent(bisat.KeyMismatch{JID: "bob@localhost", Device: 7})
 	if !ok || kind != "keyMismatch" {

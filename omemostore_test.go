@@ -204,7 +204,7 @@ func TestOMEMOStore_KeyLayout(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, v := range []Version{omemoAxolotl, omemoV2} {
-		if err := s.putSession(v, omemoTestBare, 7, []byte("state"), nil, 0, nil); err != nil {
+		if err := s.putSession(v, omemoTestBare, 7, []byte("state"), nil, 0, nil, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -320,7 +320,7 @@ func TestOMEMOStore_SessionRoundTrip(t *testing.T) {
 		{omemoAxolotl, "carol@localhost", 9}: "carol fake",
 	}
 	for a, v := range all {
-		if err := s.putSession(a.v, a.bare, a.rid, []byte(v), nil, 0, nil); err != nil {
+		if err := s.putSession(a.v, a.bare, a.rid, []byte(v), nil, 0, nil, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -390,7 +390,7 @@ func TestOMEMOStore_IKChanged(t *testing.T) {
 	dropped := []at{{omemoV2, omemoTestBare, 7}, {omemoAxolotl, omemoTestBare, 7}}
 	kept := []at{{omemoV2, omemoTestBare, 8}, {omemoV2, "carol@localhost", 7}}
 	for _, a := range slices.Concat(dropped, kept) {
-		if err := s.putSession(a.v, a.bare, a.rid, []byte("state"), nil, 0, nil); err != nil {
+		if err := s.putSession(a.v, a.bare, a.rid, []byte("state"), nil, 0, nil, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -1013,6 +1013,30 @@ func TestOMEMO_VerifyFingerprint_SetTrustHeldRefused(t *testing.T) {
 	}
 	if err := s.setTrust(omemoTestBare, 5, trustHeld); err == nil {
 		t.Error("setTrust(held) = nil, want an error")
+	}
+}
+
+func TestOMEMO_VerifyFingerprint_SetTrustUndecidedKeepsHeld(t *testing.T) {
+	t.Parallel()
+	s, _ := testOMEMOStore(t, NewMemStore(), 1)
+	pin, other := testCurveIK(t), testCurveIK(t)
+	if _, err := s.pin(omemoTestBare, 7, pin); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.setIK(omemoTestBare, 7, other); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.setTrust(omemoTestBare, 7, trustUndecided); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.trust(omemoTestBare, other); err != nil || got != trustHeld {
+		t.Fatalf("trust after setTrust(undecided) = %d, %v; want held", got, err)
+	}
+	if err := s.setTrust(omemoTestBare, 7, trustTrusted); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.trust(omemoTestBare, other); err != nil || got != trustTrusted {
+		t.Fatalf("trust after setTrust(trusted) = %d, %v; want trusted", got, err)
 	}
 }
 

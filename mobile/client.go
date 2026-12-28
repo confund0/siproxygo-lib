@@ -20,6 +20,7 @@ import (
 type Client struct {
 	cfg parsedConfig
 	l   Listener
+	key ClientKey
 
 	testDial func(ctx context.Context, _ string) (net.Conn, error)
 	testTLS  *tls.Config
@@ -156,6 +157,7 @@ func (c *Client) startWork(gen, startGen int, waitClosing chan struct{}) {
 	var core *bisat.Client
 	c.mu.Lock()
 	pw := c.cfg.password
+	key := c.key
 	c.mu.Unlock()
 	coreCfg := bisat.Config{
 		JID:        c.cfg.jid,
@@ -186,6 +188,16 @@ func (c *Client) startWork(gen, startGen int, waitClosing chan struct{}) {
 	coreCfg.TLSPin = c.cfg.tlsPin
 	if c.testTLS != nil {
 		coreCfg.TLS = c.testTLS
+	}
+	if key != nil {
+		tlsCfg := coreCfg.TLS
+		if tlsCfg != nil {
+			tlsCfg = tlsCfg.Clone()
+		} else {
+			tlsCfg = &tls.Config{}
+		}
+		tlsCfg.GetClientCertificate = c.getClientCert(key)
+		coreCfg.TLS = tlsCfg
 	}
 	if c.testHTTP != nil {
 		coreCfg.HTTPClient = c.testHTTP

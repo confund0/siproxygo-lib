@@ -72,9 +72,6 @@ func parseConfig(raw string) (parsedConfig, error) {
 	if _, err := jid.Parse(cj.JID); err != nil {
 		return parsedConfig{}, fmt.Errorf("jid: %w", err)
 	}
-	if cj.Password == "" {
-		return parsedConfig{}, fmt.Errorf("password is required")
-	}
 	if cj.StorePath == "" {
 		return parsedConfig{}, fmt.Errorf("storePath is required")
 	}
