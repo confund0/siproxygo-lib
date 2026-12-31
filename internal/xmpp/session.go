@@ -1181,7 +1181,13 @@ func (s *Session) sendResp(ctx context.Context, id string, payload xml.TokenRead
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	case <-s.waiters.done:
-		return nil, s.waiters.err
+		select {
+		case rr := <-c:
+			s.log.Debug("iq reply kept over a later close", "event", "iq_reply_over_close", "id", id, "err", s.waiters.err)
+			return rr, nil
+		default:
+			return nil, s.waiters.err
+		}
 	}
 }
 

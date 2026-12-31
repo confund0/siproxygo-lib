@@ -69,18 +69,58 @@ func TestXEP0059_2_3_HistoryPagesBack(t *testing.T) {
 	if q1.Before == nil || *q1.Before != "" || q1.Max != "5" {
 		t.Fatalf("page 1: got %+v", q1)
 	}
-	answer(t, m.peer, q1, []mamRes{res("r1", 1), res("r2", 2)}, false)
+	answer(t, m.peer, q1, []mamRes{res("r4", 4), res("r5", 5)}, false)
 	q2 := readMAM(t, m.d)
-	if q2.Before == nil || *q2.Before != "r1" || q2.Max != "3" {
+	if q2.Before == nil || *q2.Before != "r4" || q2.Max != "3" {
 		t.Fatalf("page 2: got %+v", q2)
 	}
-	answer(t, m.peer, q2, []mamRes{res("r3", 3), res("r4", 4), res("r5", 5)}, false)
+	answer(t, m.peer, q2, []mamRes{res("r1", 1), res("r2", 2), res("r3", 3)}, false)
 	if got := bodies(t, m.ch, 5); got != "r1 r2 r3 r4 r5" {
 		t.Fatalf("bodies %q, want r1 r2 r3 r4 r5", got)
 	}
 	e := nextEvent[HistoryEnded](t, m.ch)
-	if e.Count != 5 || e.Complete || e.Oldest != "r3" {
+	if e.Count != 5 || e.Complete || e.Oldest != "r1" {
 		t.Fatalf("got %+v", e)
+	}
+}
+
+func TestMAM_HistoryHeldUntilEnd(t *testing.T) {
+	t.Parallel()
+	m := newMAMTest(t, nil)
+	if _, err := m.c.FetchHistory(HistoryQuery{With: "bob@example.net", Max: 5}); err != nil {
+		t.Fatal(err)
+	}
+	q1 := readMAM(t, m.d)
+	answer(t, m.peer, q1, []mamRes{res("r4", 4), res("r5", 5)}, false)
+	noMsg(t, m.ch)
+	q2 := readMAM(t, m.d)
+	answer(t, m.peer, q2, []mamRes{res("r1", 1), res("r2", 2), res("r3", 3)}, true)
+	if got := bodies(t, m.ch, 5); got != "r1 r2 r3 r4 r5" {
+		t.Fatalf("bodies %q, want r1 r2 r3 r4 r5", got)
+	}
+	e := nextEvent[HistoryEnded](t, m.ch)
+	if !e.Complete {
+		t.Fatalf("got %+v, want Complete true", e)
+	}
+}
+
+func TestMAM_HistoryErrorDeliversHeld(t *testing.T) {
+	t.Parallel()
+	m := newMAMTest(t, nil)
+	if _, err := m.c.FetchHistory(HistoryQuery{With: "bob@example.net", Max: 5}); err != nil {
+		t.Fatal(err)
+	}
+	q1 := readMAM(t, m.d)
+	answer(t, m.peer, q1, []mamRes{res("r4", 4), res("r5", 5)}, false)
+	q2 := readMAM(t, m.d)
+	writePeer(t, m.peer, errIQ(q2, "wait", "internal-server-error"))
+	if got := bodies(t, m.ch, 2); got != "r4 r5" {
+		t.Fatalf("bodies %q, want r4 r5", got)
+	}
+	e := nextEvent[HistoryEnded](t, m.ch)
+	var se *StanzaError
+	if !errors.As(e.Err, &se) || se.Condition != "internal-server-error" || e.Count != 2 || e.Oldest != "r4" {
+		t.Fatalf("got %+v, want Err internal-server-error, Count 2, Oldest r4", e)
 	}
 }
 

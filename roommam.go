@@ -34,8 +34,7 @@ func (c *Client) roomCatchup(ctx context.Context, sess *xmpp.Session, r *mucRoom
 	c.roomsMu.Unlock()
 	run := &mamRun{c: c, sess: sess, local: sess.LocalAddr(), room: r, gen: gen, opts: opts, left: mamRoomMaxCount, start: time.Now()}
 	done := run.run(ctx)
-	rec := run.cached()
-	complete := done && run.err == nil && !run.cut && rec.GapHigh == ""
+	complete := done && run.err == nil && !run.cut
 	c.mu.Lock()
 	c.roomsMu.Lock()
 	ok := c.sess == sess && c.rooms[r.jid.String()] == r && r.gen == gen
@@ -48,7 +47,7 @@ func (c *Client) roomCatchup(ctx context.Context, sess *xmpp.Session, r *mucRoom
 		c.emit(CatchUpEnded{Room: r.jid.String(), Count: run.count, Complete: complete, Err: run.err})
 	}
 	c.mu.Unlock()
-	if ok && complete {
+	if ok && complete && c.omemo != nil {
 		c.omemo.sweepPending(r.jid.String(), false, run.start)
 	}
 	if ok && done {

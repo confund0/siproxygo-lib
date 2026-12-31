@@ -281,7 +281,9 @@ func smClient(t *testing.T, cfg Config, srv *smServer) (*Client, chan Event) {
 	}
 	c.retryDelay = func(int) time.Duration { return 0 }
 
-	c.omemo.backends = nil
+	if c.omemo != nil {
+		c.omemo.backends = nil
+	}
 	c.openFn = func(ctx context.Context, tg target) (*xmpp.Session, error) {
 		srv.targets <- tg
 		if tg.addr != "" {

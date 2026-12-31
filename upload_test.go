@@ -178,6 +178,7 @@ func TestXEP0363_UploadServiceItems(t *testing.T) {
 		ch <- res{jid, max, err}
 	}()
 	reply(t, peer, readQuery(t, d), `<identity category="server" type="im"/>`)
+	replyInfo(t, peer, d)
 	reply(t, peer, readQuery(t, d), `<item jid="a.example.net"/><item jid="upload.example.net"/>`)
 	q := readQuery(t, d)
 	if _, err := io.WriteString(peer, `<iq xmlns="jabber:client" type="error" from="`+q.To+`" id="`+q.ID+`"><error type="cancel">`+
@@ -206,6 +207,7 @@ func TestXEP0030_6_2_UploadItemsCap(t *testing.T) {
 		errc <- err
 	}()
 	reply(t, peer, readQuery(t, d), `<identity category="server" type="im"/>`)
+	replyInfo(t, peer, d)
 	var items strings.Builder
 	for i := 0; i < 25; i++ {
 		items.WriteString(`<item jid="a` + strconv.Itoa(i) + `.example.net"/>`)
@@ -229,6 +231,7 @@ func TestXEP0363_UploadServiceNotCached(t *testing.T) {
 		errc <- err
 	}()
 	reply(t, peer, readQuery(t, d), `<identity category="server" type="im"/>`)
+	replyInfo(t, peer, d)
 	reply(t, peer, readQuery(t, d), ``)
 	if err := <-errc; !errors.Is(err, ErrNotSupported) {
 		t.Fatalf("first UploadService: %v, want ErrNotSupported", err)

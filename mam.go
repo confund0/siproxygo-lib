@@ -205,8 +205,7 @@ func (c *Client) mamCatchup(ctx context.Context, sess *xmpp.Session, carbons boo
 }
 
 func (c *Client) endCatchup(sess *xmpp.Session, done, carbons bool, r *mamRun) {
-	rec := r.cached()
-	complete := done && r.err == nil && rec.GapHigh == ""
+	complete := done && r.err == nil
 	c.mu.Lock()
 	same := c.sess == sess
 	if same {
@@ -237,16 +236,18 @@ func (c *Client) endCatchup(sess *xmpp.Session, done, carbons bool, r *mamRun) {
 		return
 	}
 
-	if err := c.omemo.endCatchUp(); err != nil {
-		c.log.Debug("omemo prekeys not flushed", "event", "omemo_prekeys_flush_failed", "err", err)
+	if c.omemo != nil {
+		if err := c.omemo.endCatchUp(); err != nil {
+			c.log.Debug("omemo prekeys not flushed", "event", "omemo_prekeys_flush_failed", "err", err)
+		}
+		switch {
+		case complete:
+			c.omemo.sweepPending("", false, r.start)
+		case errors.Is(r.err, ErrNotSupported):
+			c.omemo.sweepPending("", false, time.Now().Add(-omemoPendMaxAge))
+		}
+		c.omemo.sweepPending("", true, time.Now().Add(-omemoPendMaxAge))
 	}
-	switch {
-	case complete:
-		c.omemo.sweepPending("", false, r.start)
-	case errors.Is(r.err, ErrNotSupported):
-		c.omemo.sweepPending("", false, time.Now().Add(-omemoPendMaxAge))
-	}
-	c.omemo.sweepPending("", true, time.Now().Add(-omemoPendMaxAge))
 }
 
 func (r *mamRun) run(ctx context.Context) bool {
@@ -276,15 +277,14 @@ func (r *mamRun) run(ctx context.Context) bool {
 		r.probe = true
 		return r.first(ctx)
 	}
+	if r.room == nil {
+		return r.forward(ctx, rec)
+	}
 	start := time.Time{}
 	if rec.Top != "" && !rec.TopTime.IsZero() {
 		start = rec.TopTime.Add(-mamStartSlack)
 	}
-	if !r.newest(ctx, rec, start, mamPageSize) {
-		return false
-	}
-	r.fillGap(ctx)
-	return true
+	return r.roomPages(ctx, rec, start, mamPageSize)
 }
 
 func (r *mamRun) first(ctx context.Context) bool {
@@ -297,7 +297,7 @@ func (r *mamRun) first(ctx context.Context) bool {
 	case r.room == nil || o.NoHistory:
 		return r.probeTop(ctx, 1, false)
 	case !o.Since.IsZero():
-		return r.newest(ctx, mamRec{}, o.Since, n)
+		return r.roomPages(ctx, mamRec{}, o.Since, n)
 	}
 	return r.probeTop(ctx, n, true)
 }
@@ -334,106 +334,45 @@ func (r *mamRun) failed(err error) {
 	}
 }
 
-func (r *mamRun) newest(ctx context.Context, rec mamRec, start time.Time, limit int) bool {
-	q := history.Query{Last: true, Limit: uint64(limit), Start: start}
-	gapLow, gapTime := rec.Top, rec.TopTime
+func (r *mamRun) forward(ctx context.Context, rec mamRec) bool {
+	after, at := rec.Top, rec.TopTime
 	if rec.GapHigh != "" {
 
-		gapLow, gapTime = rec.GapLow, rec.GapTime
+		after, at = rec.GapLow, rec.GapTime
+		r.debug("mam old gap", "event", "mam_old_gap")
 	}
-	first := true
-	var top string
-	var topTime time.Time
-	err := r.pages(ctx, q, rec.Top, func(fin history.Result, lastTime time.Time, end bool) {
-		if first {
-			first = false
-			top, topTime = fin.Set.Last, lastTime
-		}
-		r.save(func(n *mamRec) {
-			if top != "" {
-				n.Top, n.TopTime = top, topTime
-			}
-			if end {
-				n.GapHigh, n.GapLow, n.GapTime = rec.GapHigh, rec.GapLow, rec.GapTime
-			} else {
-				n.GapHigh, n.GapLow, n.GapTime = fin.Set.First.ID, gapLow, gapTime
-			}
-		})
-	})
-	return err == nil
-}
+	q := history.Query{PageID: after, Limit: mamPageSize}
+	if after != "" && !at.IsZero() {
+		q.Start = at.Add(-mamStartSlack)
+	}
 
-func (r *mamRun) fillGap(ctx context.Context) {
-	rec := r.cached()
-	if rec.GapHigh == "" {
-		return
-	}
-	clear := func(n *mamRec) { n.GapHigh, n.GapLow, n.GapTime = "", "", time.Time{} }
-	if r.room != nil && r.left <= 0 {
-		r.cut = true
-		r.debug("mam gap not fetched", "event", "mam_room_depth", "reason", "count")
-		r.save(clear)
-		return
-	}
-	q := history.Query{Last: true, Limit: mamPageSize, PageID: rec.GapHigh}
-	if rec.GapLow != "" && !rec.GapTime.IsZero() {
-		q.Start = rec.GapTime.Add(-mamStartSlack)
-	}
-	err := r.pages(ctx, q, rec.GapLow, func(fin history.Result, _ time.Time, end bool) {
-		r.save(func(n *mamRec) {
-			if end {
-				clear(n)
-			} else {
-				n.GapHigh = fin.Set.First.ID
-			}
-		})
-	})
-	var se stanza.Error
-	if errors.As(err, &se) && se.Condition == stanza.ItemNotFound {
-
-		r.debug("mam gap gone", "event", "mam_gap_gone")
-		r.err = nil
-		r.save(clear)
-	}
-}
-
-func (r *mamRun) pages(ctx context.Context, q history.Query, stop string, step func(fin history.Result, lastTime time.Time, end bool)) error {
+	topTime := at
+	retried := false
 	for {
-		if r.room != nil {
-
-			q.Limit = min(q.Limit, uint64(max(r.left, 0))+1)
-		}
 		items, fin, err := r.fetch(ctx, q)
 		if err != nil {
-			r.failed(err)
-			return err
-		}
-		end := fin.Complete
-		from := 0
-		if i := slices.IndexFunc(items, func(it mamItem) bool { return it.id == stop }); stop != "" && i >= 0 {
-			from, end = i+1, true
-		}
-		if r.room != nil {
+			var se stanza.Error
+			if errors.As(err, &se) && se.Condition == stanza.ItemNotFound && q.PageID != "" && !retried {
 
-			low := time.Now().Add(-mamRoomMaxAge)
-			for k := len(items) - 1; k >= from; k-- {
-				if t := items[k].fwdDelay; !t.IsZero() && t.Before(low) {
-					from, end = k+1, true
-					r.cut = true
-					r.debug("mam room catch-up cut", "event", "mam_room_depth", "reason", "age")
-					break
-				}
+				retried = true
+				r.debug("mam top gone", "event", "mam_top_gone")
+				q.PageID = ""
+				continue
 			}
-			if len(items)-from > r.left {
-
-				from, end = len(items)-r.left, true
-				r.cut = true
-				r.debug("mam room catch-up cut", "event", "mam_room_depth", "reason", "count")
-			}
-		}
-		if err := r.deliver(ctx, items[from:]); err != nil {
 			r.failed(err)
-			return err
+			return false
+		}
+		if len(items) == 0 && !fin.Complete {
+
+			r.debug("mam catch-up stopped", "event", "mam_catchup_stopped", "reason", "empty")
+			if r.err == nil {
+				r.err = errMAMStop
+			}
+			return false
+		}
+		if err := r.deliver(ctx, items); err != nil {
+			r.failed(err)
+			return false
 		}
 		if fin.Unstable {
 
@@ -441,11 +380,100 @@ func (r *mamRun) pages(ctx context.Context, q history.Query, stop string, step f
 			if r.err == nil {
 				r.err = errMAMStop
 			}
-			return errMAMStop
+			return false
 		}
-		if r.room != nil {
-			r.left -= len(items[from:])
+		if fin.Set.Last != "" {
+			last := fin.Set.Last
+			if t := stampOf(items, last); !t.IsZero() {
+				topTime = t
+			}
+			r.save(func(n *mamRec) {
+				n.Top, n.TopTime = last, topTime
+				n.GapHigh, n.GapLow, n.GapTime = "", "", time.Time{}
+			})
 		}
+		if fin.Complete {
+			if r.cached().GapHigh != "" {
+				r.save(func(n *mamRec) { n.GapHigh, n.GapLow, n.GapTime = "", "", time.Time{} })
+			}
+			return true
+		}
+		next := fin.Set.Last
+		if next == "" || next == q.PageID {
+			r.debug("mam catch-up stopped", "event", "mam_catchup_stopped", "reason", "stuck")
+			if r.err == nil {
+				r.err = errMAMStop
+			}
+			return false
+		}
+		q.PageID = next
+	}
+}
+
+func (r *mamRun) roomPages(ctx context.Context, rec mamRec, start time.Time, limit int) bool {
+	stop := rec.Top
+	if rec.GapHigh != "" {
+
+		stop = rec.GapLow
+		start = time.Time{}
+		if rec.GapLow != "" && !rec.GapTime.IsZero() {
+			start = rec.GapTime.Add(-mamStartSlack)
+		}
+		r.debug("mam old gap", "event", "mam_old_gap")
+	}
+	q := history.Query{Last: true, Limit: uint64(limit), Start: start}
+	var held [][]mamItem
+	first := true
+	var top string
+	var topTime time.Time
+	for {
+
+		q.Limit = min(q.Limit, uint64(max(r.left, 0))+1)
+		items, fin, err := r.fetch(ctx, q)
+		if err != nil {
+			r.failed(err)
+			return false
+		}
+		if len(items) == 0 && !fin.Complete {
+
+			r.debug("mam catch-up stopped", "event", "mam_catchup_stopped", "reason", "empty")
+			if r.err == nil {
+				r.err = errMAMStop
+			}
+			return false
+		}
+		end := fin.Complete
+		from := 0
+		if i := slices.IndexFunc(items, func(it mamItem) bool { return it.id == stop }); stop != "" && i >= 0 {
+			from, end = i+1, true
+		}
+
+		low := time.Now().Add(-mamRoomMaxAge)
+		for k := len(items) - 1; k >= from; k-- {
+			if t := items[k].fwdDelay; !t.IsZero() && t.Before(low) {
+				from, end = k+1, true
+				r.cut = true
+				r.debug("mam room catch-up cut", "event", "mam_room_depth", "reason", "age")
+				break
+			}
+		}
+		if len(items)-from > r.left {
+
+			from, end = len(items)-r.left, true
+			r.cut = true
+			r.debug("mam room catch-up cut", "event", "mam_room_depth", "reason", "count")
+		}
+
+		held = append(held, items[from:])
+		if fin.Unstable {
+
+			r.debug("mam catch-up stopped", "event", "mam_catchup_stopped", "reason", "unstable")
+			if r.err == nil {
+				r.err = errMAMStop
+			}
+			return false
+		}
+		r.left -= len(items[from:])
 
 		next := fin.Set.First.ID
 		if !end && (next == "" || next == q.PageID) {
@@ -453,14 +481,29 @@ func (r *mamRun) pages(ctx context.Context, q history.Query, stop string, step f
 			if r.err == nil {
 				r.err = errMAMStop
 			}
-			return errMAMStop
+			return false
 		}
-		step(fin, stampOf(items, fin.Set.Last), end)
+		if first {
+			first = false
+			top, topTime = fin.Set.Last, stampOf(items, fin.Set.Last)
+		}
 		if end {
-			return nil
+			break
 		}
 		q.PageID, q.Limit = next, mamPageSize
 	}
+	slices.Reverse(held)
+	if err := r.deliver(ctx, slices.Concat(held...)); err != nil {
+		r.failed(err)
+		return false
+	}
+	r.save(func(n *mamRec) {
+		if top != "" {
+			n.Top, n.TopTime = top, topTime
+		}
+		n.GapHigh, n.GapLow, n.GapTime = "", "", time.Time{}
+	})
+	return true
 }
 
 func (r *mamRun) fetch(ctx context.Context, q history.Query) ([]mamItem, history.Result, error) {
@@ -510,7 +553,7 @@ func (r *mamRun) deliver(ctx context.Context, items []mamItem) error {
 			reason = "empty"
 		case in.Type == stanza.ErrorMessage:
 			reason = "error"
-		case r.room == nil && in.MUCUser != nil:
+		case r.room == nil && in.MUCUser != nil && !c.isPM(mucPMPeer(r.local, in)):
 
 			reason = "muc"
 		case r.room == nil && in.Type == stanza.GroupChatMessage:
@@ -552,6 +595,13 @@ func (r *mamRun) deliver(ctx context.Context, items []mamItem) error {
 		return nil
 	}
 	return c.flushEvents(ctx, keys)
+}
+
+func mucPMPeer(local jid.JID, in *msgXML) jid.JID {
+	if in.From.String() == "" || in.From.Bare().Equal(local.Bare()) {
+		return in.To
+	}
+	return in.From
 }
 
 func eventKeys(keys map[Key]bool, local jid.JID, m *msgXML) {

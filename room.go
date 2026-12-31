@@ -282,7 +282,7 @@ func (c *Client) JoinRoom(ctx context.Context, room, nick string, o JoinOptions)
 	case r.state == RoomStateJoined:
 		v := r.view()
 		c.log.Debug("room joined again", "event", "room_join_again", "room", key)
-		c.emit(RoomJoined{Room: key, Nick: r.nick, Rejoin: false, Occupant: v.Occupant, Info: v.Info.clone()})
+		c.emit(RoomJoined{Room: key, Nick: r.nick, Rejoin: false, Occupant: v.Occupant, Occupants: r.occupantList(), Info: v.Info.clone()})
 		c.roomsMu.Unlock()
 		c.mu.Unlock()
 		return v, nil
@@ -386,7 +386,7 @@ func (c *Client) roomJoin(ctx context.Context, sess *xmpp.Session, r *mucRoom, r
 		c.roomsJoined[key] = true
 		c.log.Debug("room joined", "event", "room_joined", "room", key, "rejoin", held, "occupants", len(r.occupants))
 		c.emit(RoomJoined{Room: key, Nick: r.nick, Codes: slices.Clone(r.codes), Rejoin: held,
-			Occupant: r.occupants[r.nick], Info: r.info.clone()})
+			Occupant: r.occupants[r.nick], Occupants: r.occupantList(), Info: r.info.clone()})
 		c.roomAvatarLocked(r)
 		c.roomAvatarsLocked(r)
 	}
@@ -394,7 +394,7 @@ func (c *Client) roomJoin(ctx context.Context, sess *xmpp.Session, r *mucRoom, r
 	resend := false
 	if res.err == nil && r.state == RoomStateJoined {
 		c.roomMAMStart(r)
-		if omemoRoom(r.info.Features) {
+		if c.omemo != nil && !c.omemoRemoved.Load() && omemoRoom(r.info.Features) {
 			r.membersOK = false
 			c.roomMembersFetch(r)
 		}
@@ -833,7 +833,7 @@ func (c *Client) roomPresenceLocked(r *mucRoom, p *presenceXML) (failHeld bool) 
 				c.roomsJoined[key] = true
 				c.log.Debug("room joined", "event", "room_joined", "room", key, "rejoin", r.held, "occupants", len(r.occupants))
 				c.emit(RoomJoined{Room: key, Nick: nick, Codes: slices.Clone(codes), Rejoin: r.held,
-					Occupant: o, Info: r.info.clone()})
+					Occupant: o, Occupants: r.occupantList(), Info: r.info.clone()})
 				c.roomAvatarLocked(r)
 				c.roomAvatarsLocked(r)
 			}
@@ -1215,12 +1215,16 @@ func (c *Client) Occupants(room string) ([]Occupant, error) {
 	if r == nil {
 		return nil, fmt.Errorf("bisat: occupants: %w", ErrNotJoined)
 	}
+	return r.occupantList(), nil
+}
+
+func (r *mucRoom) occupantList() []Occupant {
 	out := make([]Occupant, 0, len(r.occupants))
 	for _, o := range r.occupants {
 		out = append(out, o)
 	}
 	slices.SortFunc(out, func(a, b Occupant) int { return strings.Compare(a.Nick, b.Nick) })
-	return out, nil
+	return out
 }
 
 func (c *Client) roomsPresence(ctx context.Context, show, status string) {

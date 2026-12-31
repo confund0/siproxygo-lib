@@ -17,7 +17,7 @@ import (
 )
 
 const (
-	defPageSize = 32
+	defPageSize = 100
 )
 
 type ItemsQuery struct {
@@ -128,6 +128,13 @@ func FetchItemsIQ(ctx context.Context, node string, iq stanza.IQ, s *xmpp.Sessio
 		iq.Type = stanza.GetIQ
 	}
 	return fetchItemsPage(ctx, node, iq, s, nil)
+}
+
+func FetchItemsMaxIQ(ctx context.Context, node string, max uint64, iq stanza.IQ, s *xmpp.Session) *ItemIter {
+	if iq.Type != stanza.GetIQ {
+		iq.Type = stanza.GetIQ
+	}
+	return fetchItemsPage(ctx, node, iq, s, &paging.RequestNext{Max: max})
 }
 
 func fetchItemsPage(ctx context.Context, node string, iq stanza.IQ, s *xmpp.Session, set *paging.RequestNext) *ItemIter {

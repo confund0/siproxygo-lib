@@ -304,6 +304,10 @@ func (c *Client) SendChatState(ctx context.Context, to string, s ChatState) erro
 	if err := c.offErr(op, FeatureChatStates); err != nil {
 		return err
 	}
+
+	if _, ok := chatStateNames[string(s)]; !ok {
+		return fmt.Errorf("bisat: %s: state %q: %w", op, s, ErrInvalidArgument)
+	}
 	toJID, err := jid.Parse(to)
 	if err != nil {
 		return fmt.Errorf("bisat: %s: address: %w: %w", op, err, ErrInvalidArgument)
@@ -576,7 +580,7 @@ func (c *Client) receiveChat(local jid.JID, m *msgXML, src string, fwdDelay time
 		body = ""
 	}
 
-	if gc && len(m.Subject) > 0 && body == "" && len(files) == 0 && m.Thread == nil && c.omemo.encryptedXML(&m.encMsg) == "" {
+	if gc && len(m.Subject) > 0 && body == "" && len(files) == 0 && m.Thread == nil && encryptedXML(&m.encMsg) == "" {
 		if arch {
 
 			c.log.Debug("mam result dropped", "event", "mam_result_dropped", "reason", "subject", "id", archiveID)
@@ -604,7 +608,7 @@ func (c *Client) receiveChat(local jid.JID, m *msgXML, src string, fwdDelay time
 		}
 	}
 
-	content := c.omemo.encryptedXML(&m.encMsg)
+	content := encryptedXML(&m.encMsg)
 	if content == "" {
 		content = body
 	}
@@ -649,7 +653,7 @@ func (c *Client) receiveChat(local jid.JID, m *msgXML, src string, fwdDelay time
 
 	if typ == stanza.ChatMessage || typ == stanza.GroupChatMessage {
 		state, ok := chatStateIn(m.Any)
-		if !gc && !e.Sent && !arch && typ == stanza.ChatMessage && c.omemo.encryptedXML(&m.encMsg) == "" {
+		if !gc && !e.Sent && !arch && typ == stanza.ChatMessage && encryptedXML(&m.encMsg) == "" {
 			c.chatImplicitUpdate(fromJID.Bare().String(), body != "" || len(files) > 0, ok)
 		}
 		if chatStateEvent(state, ok, arch, typ, gc) {
@@ -677,7 +681,7 @@ func (c *Client) receiveChat(local jid.JID, m *msgXML, src string, fwdDelay time
 		c.log.Debug("occupant-id ignored", "event", "occupant_id_ignored", "id", m.ID)
 	}
 
-	omemo2Only := c.omemo.omemo2Only(&m.encMsg)
+	omemo2Only := omemo2Only(&m.encMsg)
 	if len(m.Retract) > 0 && omemo2Only {
 		c.log.Debug("outer ignored", "event", "outer_ignored", "reason", "omemo2", "element", "retract", "id", m.ID)
 	} else if len(m.Retract) > 0 {
@@ -723,7 +727,7 @@ func (c *Client) receiveChat(local jid.JID, m *msgXML, src string, fwdDelay time
 		c.reacted(e, react, reactions, fromJID, reqID, ack)
 
 		rest, _ := stripFallback(c.log, body, m.Fallback, nsReactions)
-		if rest == "" && len(files) == 0 && c.omemo.encryptedXML(&m.encMsg) == "" {
+		if rest == "" && len(files) == 0 && encryptedXML(&m.encMsg) == "" {
 			return
 		}
 		body = rest

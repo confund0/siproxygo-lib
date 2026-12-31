@@ -116,12 +116,13 @@ func occupantsToJSON(occs []bisat.Occupant) []occupantJSON {
 }
 
 type roomJoinedEvent struct {
-	Room     string         `json:"room"`
-	Nick     string         `json:"nick"`
-	Codes    []int          `json:"codes,omitempty"`
-	Rejoin   bool           `json:"rejoin"`
-	Occupant occupantJSON   `json:"occupant"`
-	Info     *discoInfoJSON `json:"info,omitempty"`
+	Room      string         `json:"room"`
+	Nick      string         `json:"nick"`
+	Codes     []int          `json:"codes,omitempty"`
+	Rejoin    bool           `json:"rejoin"`
+	Occupant  occupantJSON   `json:"occupant"`
+	Occupants []occupantJSON `json:"occupants"`
+	Info      *discoInfoJSON `json:"info,omitempty"`
 }
 
 func encodeRoomJoined(e bisat.Event) (string, any, bool) {
@@ -130,7 +131,7 @@ func encodeRoomJoined(e bisat.Event) (string, any, bool) {
 		return "", nil, false
 	}
 	return "roomJoined", roomJoinedEvent{Room: m.Room, Nick: m.Nick, Codes: m.Codes, Rejoin: m.Rejoin,
-		Occupant: occupantToJSON(m.Occupant), Info: discoInfoToJSON(m.Info)}, true
+		Occupant: occupantToJSON(m.Occupant), Occupants: occupantsToJSON(m.Occupants), Info: discoInfoToJSON(m.Info)}, true
 }
 
 type roomLeftEvent struct {

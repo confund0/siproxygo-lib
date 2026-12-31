@@ -175,6 +175,82 @@ func TestNegotiator(t *testing.T) {
 	}
 }
 
+func restartFeature(notify chan<- struct{}) xmpp.StreamFeature {
+	return xmpp.StreamFeature{
+		Name: xml.Name{Space: "urn:example", Local: "restart"},
+		Parse: func(ctx context.Context, d *xml.Decoder, start *xml.StartElement) (bool, any, error) {
+			_, err := d.Token()
+			return false, nil, err
+		},
+		Negotiate: func(ctx context.Context, s *xmpp.Session, data any) (xmpp.SessionState, io.ReadWriter, error) {
+			if notify != nil {
+				notify <- struct{}{}
+			}
+			return 0, s.Conn(), nil
+		},
+	}
+}
+
+type gatedReader struct {
+	r1   io.Reader
+	r2   io.Reader
+	gate chan struct{}
+	open bool
+}
+
+func (gr *gatedReader) Read(p []byte) (int, error) {
+	n, err := gr.r1.Read(p)
+	switch {
+	case errors.Is(err, io.EOF) && n == 0:
+		if !gr.open {
+			<-gr.gate
+			gr.open = true
+		}
+		return gr.r2.Read(p)
+	case errors.Is(err, io.EOF):
+		return n, nil
+	}
+	return n, err
+}
+
+func TestSession_OptionalRestartNotReady(t *testing.T) {
+	const hdr = `<stream:stream id='316732270768047465' version='1.0' xml:lang='en' xmlns:stream='http://etherx.jabber.org/streams' xmlns='jabber:server'>`
+	for name, tc := range map[string]struct {
+		in2   string
+		err   error
+		state xmpp.SessionState
+	}{
+		"restart":       {in2: hdr + `<stream:features/>`, state: xmpp.Ready},
+		"no new stream": {err: io.EOF},
+	} {
+		t.Run(name, func(t *testing.T) {
+			buf := &bytes.Buffer{}
+			gate := make(chan struct{}, 1)
+			rw := struct {
+				io.Reader
+				io.Writer
+			}{
+				Reader: &gatedReader{
+					r1:   strings.NewReader(hdr + `<stream:features><restart xmlns='urn:example'/></stream:features>`),
+					r2:   strings.NewReader(tc.in2),
+					gate: gate,
+				},
+				Writer: buf,
+			}
+			session, err := xmpp.NewClientSession(context.Background(), jid.JID{}, rw, restartFeature(gate))
+			if !errors.Is(err, tc.err) {
+				t.Errorf("unexpected error: %v (want %v)", err, tc.err)
+			}
+			if n := strings.Count(buf.String(), "<stream:stream"); n != 2 {
+				t.Errorf("got %d stream headers, want 2 (a restart): %q", n, buf.String())
+			}
+			if s := session.State(); s != tc.state {
+				t.Errorf("unexpected state: %v (want %v)", s, tc.state)
+			}
+		})
+	}
+}
+
 func TestRFC6120_11_7_FeaturesWhitespace(t *testing.T) {
 	const header = `<stream:stream id='316732270768047465' version='1.0' xml:lang='en' xmlns:stream='http://etherx.jabber.org/streams' xmlns='jabber:server'>`
 	for name, tc := range map[string]struct {

@@ -64,6 +64,11 @@ func (c *Client) SendFile(ctx context.Context, to string, f FileSend, r io.Reade
 	if err := f.valid(); err != nil {
 		return "", fmt.Errorf("bisat: send file: %w: %w", err, ErrInvalidArgument)
 	}
+	if f.Encrypt {
+		if err := c.offErr("send file", FeatureOMEMO); err != nil {
+			return "", err
+		}
+	}
 	if r == nil {
 		return "", fmt.Errorf("bisat: send file: no reader: %w", ErrInvalidArgument)
 	}

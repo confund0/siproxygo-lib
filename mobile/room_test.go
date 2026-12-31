@@ -25,6 +25,10 @@ func TestEncodeRoomJoined(t *testing.T) {
 	kind, payload, ok := encodeRoomJoined(bisat.RoomJoined{
 		Room: "room@conf.localhost", Nick: "alice", Codes: []int{110, 210}, Rejoin: true,
 		Occupant: bisat.Occupant{Nick: "alice", Affiliation: "owner", Role: "moderator", Self: true},
+		Occupants: []bisat.Occupant{
+			{Nick: "alice", Affiliation: "owner", Role: "moderator", Self: true},
+			{Nick: "bob", Affiliation: "member", Role: "participant"},
+		},
 		Info: bisat.DiscoInfo{
 			Identities: []bisat.DiscoIdentity{{Category: "conference", Type: "text", Name: "Coven"}},
 			Features:   []string{"http://jabber.org/protocol/muc"},
@@ -50,6 +54,9 @@ func TestEncodeRoomJoined(t *testing.T) {
 	if !got.Occupant.Self || got.Occupant.Affiliation != "owner" || got.Occupant.Role != "moderator" {
 		t.Fatalf("occupant %+v", got.Occupant)
 	}
+	if len(got.Occupants) != 2 || got.Occupants[0].Nick != "alice" || got.Occupants[1].Nick != "bob" {
+		t.Fatalf("occupants %+v", got.Occupants)
+	}
 	if got.Info == nil || len(got.Info.Identities) != 1 || got.Info.Identities[0].Name != "Coven" {
 		t.Fatalf("info %+v", got.Info)
 	}
@@ -72,6 +79,9 @@ func TestDiscoInfoToJSON_Empty(t *testing.T) {
 	}
 	if strings.Contains(string(b), `"info"`) {
 		t.Fatalf("json %s has an info key, want none", b)
+	}
+	if !strings.Contains(string(b), `"occupants":[]`) {
+		t.Fatalf("json %s, want an empty occupants array, not null", b)
 	}
 }
 

@@ -1042,41 +1042,55 @@ func TestConnect_AbortLogsError(t *testing.T) {
 
 func TestXEP0368_3_SNIAndALPN(t *testing.T) {
 	t.Parallel()
-	p1, p2 := net.Pipe()
-	defer p2.Close()
-	hellos := make(chan *tls.ClientHelloInfo, 1)
-	go func() {
-		tls.Server(p2, &tls.Config{GetConfigForClient: func(h *tls.ClientHelloInfo) (*tls.Config, error) {
-			hellos <- h
-			return nil, errors.New("stop")
-		}}).Handshake()
-		p2.Close()
-	}()
-	cfg := testConfig()
-	cfg.DirectTLS = true
-	cfg.Dial = func(context.Context, string) (net.Conn, error) { return p1, nil }
-	c, err := New(cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if err := c.Connect(ctx); err == nil {
-		t.Fatal("Connect gave no error")
-	}
-	select {
-	case h := <-hellos:
-		if !slices.Equal(h.SupportedProtos, []string{"xmpp-client"}) {
-			t.Errorf("ALPN %v, want [xmpp-client]", h.SupportedProtos)
-		}
-		if h.ServerName != "example.net" {
-			t.Errorf("SNI %q, want example.net", h.ServerName)
-		}
-	default:
-		t.Fatal("no ClientHello")
-	}
-	if c.tls.NextProtos != nil {
-		t.Errorf("Connect changed the stored TLS config")
+	for _, tc := range []struct {
+		name       string
+		protos     []string
+		wantProtos []string
+	}{
+		{"default", nil, []string{"xmpp-client"}},
+		{"none", []string{}, nil},
+		{"caller", []string{"x-app"}, []string{"x-app"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			p1, p2 := net.Pipe()
+			defer p2.Close()
+			hellos := make(chan *tls.ClientHelloInfo, 1)
+			go func() {
+				tls.Server(p2, &tls.Config{GetConfigForClient: func(h *tls.ClientHelloInfo) (*tls.Config, error) {
+					hellos <- h
+					return nil, errors.New("stop")
+				}}).Handshake()
+				p2.Close()
+			}()
+			cfg := testConfig()
+			cfg.DirectTLS = true
+			cfg.TLS = &tls.Config{NextProtos: tc.protos}
+			cfg.Dial = func(context.Context, string) (net.Conn, error) { return p1, nil }
+			c, err := New(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			if err := c.Connect(ctx); err == nil {
+				t.Fatal("Connect gave no error")
+			}
+			select {
+			case h := <-hellos:
+				if !slices.Equal(h.SupportedProtos, tc.wantProtos) {
+					t.Errorf("ALPN %v, want %v", h.SupportedProtos, tc.wantProtos)
+				}
+				if h.ServerName != "example.net" {
+					t.Errorf("SNI %q, want example.net", h.ServerName)
+				}
+			default:
+				t.Fatal("no ClientHello")
+			}
+			if (c.tls.NextProtos == nil) != (tc.protos == nil) || !slices.Equal(c.tls.NextProtos, tc.protos) {
+				t.Errorf("Connect changed the stored TLS config")
+			}
+		})
 	}
 }
 

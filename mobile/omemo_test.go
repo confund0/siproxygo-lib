@@ -194,6 +194,15 @@ func TestClearOtherDevices_NotConnected(t *testing.T) {
 	}
 }
 
+func TestRemoveOwnDevice_NotConnected(t *testing.T) {
+	c, l := newOMEMOTestClient(t)
+	id := c.RemoveOwnDevice()
+	r := waitRosterResult(t, l, id, 2*time.Second)
+	if r.Error == nil || r.Error.Code != "notConnected" {
+		t.Fatalf("error = %v, want code notConnected", r.Error)
+	}
+}
+
 func TestSendEncrypted_NotConnected(t *testing.T) {
 	c, l := newOMEMOTestClient(t)
 	id := c.SendEncrypted("bob@localhost", "hi", "")

@@ -32,6 +32,7 @@ func TestXEP0401_5_1_CreateInvite(t *testing.T) {
 		inv, err := c.CreateInvite(context.Background())
 		ch <- res{inv, err}
 	}()
+	replyInfo(t, peer, d)
 	q := readQuery(t, d)
 	reply(t, peer, q, `<item jid="example.net" node="urn:xmpp:invite#invite" name="Create new contact invite"/>`)
 	iq := readIQ(t, d, `node="urn:xmpp:invite#invite"`)
@@ -72,6 +73,7 @@ func TestXEP0401_5_1_LandingURL(t *testing.T) {
 				inv, err := c.CreateInvite(context.Background())
 				ch <- res{inv, err}
 			}()
+			replyInfo(t, peer, d)
 			q := readQuery(t, d)
 			reply(t, peer, q, `<item jid="example.net" node="urn:xmpp:invite#invite"/>`)
 			iq := readIQ(t, d, `node="urn:xmpp:invite#invite"`)
@@ -92,6 +94,7 @@ func TestXEP0401_3_NoCommandNotSupported(t *testing.T) {
 		_, err := c.CreateInvite(context.Background())
 		ch <- err
 	}()
+	replyInfo(t, peer, d)
 	q := readQuery(t, d)
 	reply(t, peer, q, `<item jid="example.net" node="urn:xmpp:invite#create-account"/>`)
 	if err := <-ch; !errors.Is(err, ErrNotSupported) {
@@ -132,6 +135,7 @@ func TestXEP0401_5_1_BadReply(t *testing.T) {
 				_, err := c.CreateInvite(context.Background())
 				ch <- err
 			}()
+			replyInfo(t, peer, d)
 			q := readQuery(t, d)
 			reply(t, peer, q, `<item jid="example.net" node="urn:xmpp:invite#invite"/>`)
 			iq := readIQ(t, d, `node="urn:xmpp:invite#invite"`)
@@ -176,6 +180,7 @@ func TestXEP0401_NoTokenInLog(t *testing.T) {
 				_, err := c.CreateInvite(context.Background())
 				ch <- err
 			}()
+			replyInfo(t, peer, d)
 			q := readQuery(t, d)
 			reply(t, peer, q, `<item jid="example.net" node="urn:xmpp:invite#invite"/>`)
 			iq := readIQ(t, d, `node="urn:xmpp:invite#invite"`)
@@ -294,6 +299,7 @@ func TestXEP0401_5_1_RebuildDropsExtraKeys(t *testing.T) {
 		inv, err := c.CreateInvite(context.Background())
 		ch <- res{inv, err}
 	}()
+	replyInfo(t, peer, d)
 	q := readQuery(t, d)
 	reply(t, peer, q, `<item jid="example.net" node="urn:xmpp:invite#invite"/>`)
 	iq := readIQ(t, d, `node="urn:xmpp:invite#invite"`)
@@ -323,6 +329,7 @@ func TestXEP0401_5_1_HTTPSLinkRejected(t *testing.T) {
 				_, err := c.CreateInvite(context.Background())
 				ch <- err
 			}()
+			replyInfo(t, peer, d)
 			q := readQuery(t, d)
 			reply(t, peer, q, `<item jid="example.net" node="urn:xmpp:invite#invite"/>`)
 			iq := readIQ(t, d, `node="urn:xmpp:invite#invite"`)
@@ -343,6 +350,7 @@ func TestXEP0401_5_1_URILenCapped(t *testing.T) {
 		_, err := c.CreateInvite(context.Background())
 		ch <- err
 	}()
+	replyInfo(t, peer, d)
 	q := readQuery(t, d)
 	reply(t, peer, q, `<item jid="example.net" node="urn:xmpp:invite#invite"/>`)
 	iq := readIQ(t, d, `node="urn:xmpp:invite#invite"`)

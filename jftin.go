@@ -78,12 +78,16 @@ func (c *Client) xferInitiate(from jid.JID, j *jingle.Jingle) *stanza.Error {
 func (c *Client) jetOpen(x *xfer, from jid.JID) {
 	bare := from.Bare().String()
 	env := x.offer.Contents[0].Security.Envelope
-	res, err := c.decrypt(omemoIn{Sender: bare, From: from.String(), To: c.jid.String(), Sent: time.Now(),
-		Elements: map[string][][]byte{omemo.AxolotlNS: {env}}})
-	if err == nil && res.UsedPreKey != 0 {
-		c.kickOMEMO()
+	var res omemoResult
+	err := c.offErr("receive file", FeatureOMEMO)
+	if err == nil {
+		res, err = c.decrypt(omemoIn{Sender: bare, From: from.String(), To: c.jid.String(), Sent: time.Now(),
+			Elements: map[string][][]byte{omemo.AxolotlNS: {env}}})
+		if err == nil && res.UsedPreKey != 0 {
+			c.kickOMEMO()
+		}
+		c.afterReceive(bare, res, err)
 	}
-	c.afterReceive(bare, res, err)
 
 	c.mu.Lock()
 	defer c.mu.Unlock()

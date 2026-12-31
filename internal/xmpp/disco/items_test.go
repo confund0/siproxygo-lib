@@ -258,7 +258,7 @@ func TestXEP0059_2_2_PageTurnSendsAfter(t *testing.T) {
 	if r.id == "" || r.id == reqs[0].id {
 		t.Errorf("page turn needs a new id: first=%q, second=%q", reqs[0].id, r.id)
 	}
-	if r.set == nil || r.set.Max != 32 || r.set.After != "uid 1/x" {
+	if r.set == nil || r.set.Max != 100 || r.set.After != "uid 1/x" {
 		t.Errorf("wrong rsm set in page turn: %+v", r.set)
 	}
 }
@@ -377,6 +377,33 @@ func TestXEP0059_4_NoSetInFirstRequest(t *testing.T) {
 	reqs := srv.got()
 	if len(reqs) != 1 || reqs[0].set != nil {
 		t.Errorf("first request must have no rsm set: %+v", reqs)
+	}
+}
+
+func TestXEP0059_2_1_FirstRequestMax(t *testing.T) {
+	cs, srv := newDiscoServer(func(int, discoReq) (string, string) {
+		return "result", itemsPage(`<item jid='a@localhost'/>`, "")
+	})
+	defer cs.Close()
+	iter := disco.FetchItemsMaxIQ(context.Background(), "n", 100, stanza.IQ{To: jid.MustParse("localhost")}, cs.Client)
+	for iter.Next() {
+	}
+	if err := iter.Err(); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if err := iter.Close(); err != nil {
+		t.Fatalf("unexpected close error: %v", err)
+	}
+	reqs := srv.got()
+	if len(reqs) != 1 {
+		t.Fatalf("wrong number of requests: want=1, got=%d", len(reqs))
+	}
+	r := reqs[0]
+	if r.node != "n" {
+		t.Errorf("wrong node: want=n, got=%s", r.node)
+	}
+	if r.set == nil || r.set.Max != 100 || r.set.After != "" {
+		t.Errorf("wrong rsm set in first request: %+v", r.set)
 	}
 }
 

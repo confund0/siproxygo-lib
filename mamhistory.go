@@ -86,6 +86,7 @@ func (c *Client) runHistory(ctx context.Context, id string, q HistoryQuery, sess
 	}
 	if end.Err == nil {
 		left := max
+		var pages [][]mamItem
 		hq := history.Query{Last: true, PageID: q.Before, End: roundUp(q.End), Limit: uint64(min(left, mamPageMax))}
 		if room == nil {
 			hq.With = with
@@ -106,7 +107,8 @@ func (c *Client) runHistory(ctx context.Context, id string, q HistoryQuery, sess
 				end.Err = fmt.Errorf("%w: unstable", errMAMStop)
 				break
 			}
-			r.deliver(ctx, items)
+
+			pages = append(pages, items)
 			left -= len(items)
 			if fin.Set.First.ID != "" {
 				end.Oldest = fin.Set.First.ID
@@ -126,6 +128,8 @@ func (c *Client) runHistory(ctx context.Context, id string, q HistoryQuery, sess
 			}
 			hq.PageID, hq.Limit = next, uint64(min(left, mamPageMax))
 		}
+		slices.Reverse(pages)
+		r.deliver(ctx, slices.Concat(pages...))
 	}
 	if room == nil {
 
@@ -133,7 +137,7 @@ func (c *Client) runHistory(ctx context.Context, id string, q HistoryQuery, sess
 		same := c.sess == sess
 		done := c.mamDone == sess
 		c.mu.Unlock()
-		if same && done {
+		if same && done && c.omemo != nil {
 			if err := c.omemo.endCatchUp(); err != nil {
 				r.debug("omemo prekeys not flushed", "event", "omemo_prekeys_flush_failed", "err", err)
 			}

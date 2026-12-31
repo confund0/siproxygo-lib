@@ -21,3 +21,5 @@ func IQWaiters(s *Session) int {
 	defer s.waiters.mu.Unlock()
 	return len(s.waiters.m)
 }
+
+func FailIQWaiters(s *Session, err error) { s.waiters.fail(err) }

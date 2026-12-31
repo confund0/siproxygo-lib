@@ -157,3 +157,10 @@ func (c *Client) ClearOtherDevices() (reqID string) {
 		return nil, core.ClearOtherDevices(ctx)
 	})
 }
+
+func (c *Client) RemoveOwnDevice() (reqID string) {
+	defer c.recoverPanic("RemoveOwnDevice")
+	return c.do("RemoveOwnDevice", func(ctx context.Context, core *bisat.Client) (any, error) {
+		return nil, core.RemoveOwnDevice(ctx)
+	})
+}

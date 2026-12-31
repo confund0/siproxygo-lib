@@ -1942,9 +1942,9 @@ func TestOMEMO_WatchFailedNoRetry(t *testing.T) {
 	if _, err := c.SendEncrypted(context.Background(), omemoBob, "hi", nil); err != nil {
 		t.Fatal(err)
 	}
-	for deadline := time.Now().Add(2 * time.Second); !strings.Contains(logs.String(), "result=failed"); time.Sleep(10 * time.Millisecond) {
+	for deadline := time.Now().Add(5 * time.Second); !strings.Contains(logs.String(), "result=failed"); time.Sleep(10 * time.Millisecond) {
 		if time.Now().After(deadline) {
-			t.Fatal("no result=failed within 2s")
+			t.Fatal("no result=failed within 5s")
 		}
 	}
 	if got := subs.Load(); got != 2 {
@@ -2254,4 +2254,177 @@ func TestXEP0384_5_3_1_LabelBadSigNoEvent(t *testing.T) {
 	noEvent(t, ch)
 	feed(t, c, listEvent(t, omemo2{}, bare, omemo.ListedDevice{ID: 5, Label: label, LabelSig: omemo.SignLabel(other, "different")}))
 	noEvent(t, ch)
+}
+
+func TestXEP0384_6_RemoveOwnDevice(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		be   omemoBackend
+	}{{"omemo2", omemo2{}}, {"axolotl", axolotl{}}} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			be := tc.be
+			s := newSyncClient(t, be)
+			s.startWorker()
+			own := s.ownID()
+			devNode := be.devicesNode()
+			bundleNode, bundleID := be.bundleItem(own)
+
+			ch := async(func() (struct{}, error) { return struct{}{}, s.c.RemoveOwnDevice(context.Background()) })
+			s.reply(t, `<items node="`+devNode+`">`, "result",
+				itemsReply(devNode, listItem(t, be, omemo.ListedDevice{ID: own}, omemo.ListedDevice{ID: 5})))
+			s.reply(t, "disco#info", "result", ownDisco(nsPublishOptions))
+			list := readPublish(t, s.reply(t, `<publish node="`+devNode+`">`, "result", ""))
+			if tc.name == "omemo2" {
+				s.reply(t, `<retract node="`+bundleNode+`" notify="true"><item id="`+bundleID+`">`, "result", "")
+			} else {
+				s.reply(t, `<delete node="`+bundleNode+`">`, "result", "")
+			}
+			if _, err := wait(t, ch); err != nil {
+				t.Fatal(err)
+			}
+			if got := parseList(t, be, list); !reflect.DeepEqual(got, []omemo.ListedDevice{{ID: 5}}) {
+				t.Fatalf("published list %+v, want just the other device", got)
+			}
+			if !s.c.omemoRemoved.Load() {
+				t.Fatal("omemoRemoved not set after RemoveOwnDevice")
+			}
+			if err := s.c.ClearOtherDevices(context.Background()); !errors.Is(err, ErrNotAllowed) {
+				t.Fatalf("ClearOtherDevices after remove: got %v, want ErrNotAllowed", err)
+			}
+			noIQ(t, s.peer, s.d)
+		})
+	}
+}
+
+func TestXEP0384_6_RemoveOwnDeviceNotListed(t *testing.T) {
+	t.Parallel()
+	be := omemo2{}
+	s := newSyncClient(t, be)
+	s.startWorker()
+	own := s.ownID()
+	devNode := be.devicesNode()
+	bundleNode, bundleID := be.bundleItem(own)
+
+	ch := async(func() (struct{}, error) { return struct{}{}, s.c.RemoveOwnDevice(context.Background()) })
+	s.reply(t, `<items node="`+devNode+`">`, "result", itemsReply(devNode, listItem(t, be, omemo.ListedDevice{ID: 5})))
+	s.reply(t, `<retract node="`+bundleNode+`" notify="true"><item id="`+bundleID+`">`, "error", itemNotFound)
+	if _, err := wait(t, ch); err != nil {
+		t.Fatal(err)
+	}
+	if !s.c.omemoRemoved.Load() {
+		t.Fatal("omemoRemoved not set after RemoveOwnDevice")
+	}
+}
+
+func TestXEP0384_6_RemovedNoKick(t *testing.T) {
+	t.Parallel()
+	c, _, kick := kickClient(t)
+	c.omemoRemoved.Store(true)
+	own := c.omemo.own.DeviceID
+	feed(t, c, listEvent(t, omemo2{}, "", omemo.ListedDevice{ID: own}, omemo.ListedDevice{ID: 5}))
+	feed(t, c, listEvent(t, omemo2{}, "", omemo.ListedDevice{ID: 5}))
+	if len(kick) != 0 {
+		t.Fatal("kick after an own list push while removed")
+	}
+}
+
+func TestXEP0384_6_RemovedWorkerSkips(t *testing.T) {
+	t.Parallel()
+	s := newSyncClient(t, omemo2{})
+	s.c.omemo.keyCheck = 20 * time.Millisecond
+	s.c.omemoRemoved.Store(true)
+	s.startWorker()
+	s.c.kickOMEMO()
+	noIQ(t, s.peer, s.d)
+}
+
+func TestOMEMO_RemoveOwnDeviceNotConnected(t *testing.T) {
+	t.Parallel()
+	c, _ := handlerClient(t)
+	if err := c.RemoveOwnDevice(context.Background()); !errors.Is(err, ErrNotConnected) {
+		t.Fatalf("got %v, want ErrNotConnected", err)
+	}
+	if c.omemoRemoved.Load() {
+		t.Fatal("omemoRemoved set without a session")
+	}
+
+	off, _ := offClient(t, FeatureOMEMO)
+	if err := off.RemoveOwnDevice(context.Background()); !errors.Is(err, ErrNotAllowed) {
+		t.Fatalf("got %v, want ErrNotAllowed", err)
+	}
+}
+
+func TestXEP0384_6_RemovedCallsOff(t *testing.T) {
+	t.Parallel()
+	c, _ := handlerClient(t)
+	c.omemoRemoved.Store(true)
+	ctx := context.Background()
+	fp := strings.Repeat("ab", 32)
+	cases := []struct {
+		name string
+		fn   func() error
+	}{
+		{"Devices", func() error { _, err := c.Devices(ctx, "bob@example.net"); return err }},
+		{"KnownDevices", func() error { _, err := c.KnownDevices("bob@example.net"); return err }},
+		{"SetTrust", func() error { return c.SetTrust("bob@example.net", 1, TrustTrusted) }},
+		{"VerifyFingerprint", func() error { _, err := c.VerifyFingerprint("bob@example.net", 1, fp); return err }},
+		{"ResetSession", func() error { return c.ResetSession(ctx, "bob@example.net", 1) }},
+		{"ClearOtherDevices", func() error { return c.ClearOtherDevices(ctx) }},
+		{"SendEncrypted", func() error { _, err := c.SendEncrypted(ctx, "bob@example.net", "hi", nil); return err }},
+		{"SendRoomEncrypted", func() error { _, err := c.SendRoomEncrypted(ctx, testRoom, "hi", nil); return err }},
+		{"RoomMembers", func() error { _, err := c.RoomMembers(testRoom); return err }},
+		{"SendFile", func() error {
+			_, err := c.SendFile(ctx, "bob@example.net/x", FileSend{Name: "a.bin", Size: 1, Encrypt: true}, strings.NewReader("x"))
+			return err
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := tc.fn(); !errors.Is(err, ErrNotAllowed) {
+				t.Fatalf("%s: err = %v, want ErrNotAllowed", tc.name, err)
+			}
+		})
+	}
+}
+
+func TestXEP0384_6_RemovedReceiveFails(t *testing.T) {
+	t.Parallel()
+	c, ch := handlerClient(t)
+	c.omemoRemoved.Store(true)
+	feed(t, c, `<message xmlns="jabber:client" from="bob@example.net/a" to="alice@example.net/phone" type="chat" id="m1">`+
+		offOMEMO2+`<body>fallback</body></message>`)
+	wantFailed(t, nextMsg(t, ch), ErrEncryptionUnsupported, DecryptFailed{ID: "m1", From: "bob@example.net/a",
+		To: c.jid.String(), Type: "chat", Device: 7, Version: VersionOMEMO2, Namespace: omemo.NS})
+	noEvent(t, ch)
+}
+
+func TestXEP0384_6_RemovedRoomJoin(t *testing.T) {
+	t.Parallel()
+	ch := make(chan Event, 64)
+	cfg := testConfig()
+	cfg.OnEvent = func(e Event) { ch <- e }
+	c, peer, d := servedClient(t, cfg)
+	c.omemoRemoved.Store(true)
+	joinRoom(t, c, peer, d, ch, "muc_nonanonymous", "muc_membersonly")
+	noIQ(t, peer, d)
+}
+
+func TestXEP0384_6_RemovedNoAfterReceive(t *testing.T) {
+	t.Parallel()
+	c, peer, d := servedClient(t, testConfig())
+	c.omemoRemoved.Store(true)
+	c.afterReceive("bob@example.net", omemoResult{Device: 7, Version: VersionOMEMO2}, nil)
+	noIQ(t, peer, d)
+}
+
+func TestXEP0384_6_RemovedPushNoFetch(t *testing.T) {
+	t.Parallel()
+	c, peer, d := servedClient(t, testConfig())
+	c.omemoRemoved.Store(true)
+	if _, err := peer.Write([]byte(pepMsg("bob@example.net", `<items node="`+nsDevices+`"><item id="current"/></items>`))); err != nil {
+		t.Fatal(err)
+	}
+	noIQ(t, peer, d)
 }

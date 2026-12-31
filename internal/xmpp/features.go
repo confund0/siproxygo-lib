@@ -217,7 +217,7 @@ func negotiateFeatures(ctx context.Context, s *Session, first, ws bool, features
 		}
 	}
 
-	if !list.req {
+	if !list.req && rw == nil {
 		mask |= Ready
 	}
 

@@ -74,6 +74,12 @@ func startRoomMAM(c *Client, r *mucRoom) {
 	c.roomMAMStart(r)
 }
 
+func resumeRooms(c *Client) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.roomsSession(true)
+}
+
 func setRoomRec(t *testing.T, c *Client, room string, r mamRec) {
 	t.Helper()
 	v, err := json.Marshal(r)
@@ -248,8 +254,8 @@ func TestMAM_RoomFirstJoinSince(t *testing.T) {
 	q = readMAM(t, m.d)
 	wantPage(t, q, "r5", rstamp(0), "20")
 	answer(t, m.peer, q, []mamRes{roomRes("r3", "bob", 3)}, true)
-	if got := bodies(t, m.ch, 2); got != "r5 r3" {
-		t.Fatalf("bodies %q, want r5 r3", got)
+	if got := bodies(t, m.ch, 2); got != "r3 r5" {
+		t.Fatalf("bodies %q, want r3 r5", got)
 	}
 	waitLog(t, m.log, "event=room_mam_done room="+testRoom+" probe=true pages=2 count=2", 1)
 	wantRoomRec(t, m.c, testRoom, mamRec{Top: "r5", TopTime: rmin(5)})
@@ -267,46 +273,178 @@ func TestMAM_RoomRejoinStopsAtTop(t *testing.T) {
 	q = readMAM(t, m.d)
 	wantPage(t, q, "r5", rstamp(-5), "20")
 	answer(t, m.peer, q, []mamRes{roomRes("r0", "bob", 0), roomRes("r4", "bob", 4)}, false)
-	if got := bodies(t, m.ch, 2); got != "r5 r4" {
-		t.Fatalf("bodies %q, want r5 r4", got)
+	if got := bodies(t, m.ch, 2); got != "r4 r5" {
+		t.Fatalf("bodies %q, want r4 r5", got)
 	}
 	waitLog(t, m.log, "event=room_mam_done room="+testRoom+" probe=false pages=2 count=2", 1)
 	wantRoomRec(t, m.c, testRoom, mamRec{Top: "r5", TopTime: rmin(5)})
 	noStanza(t, m.peer, m.d)
 }
 
-func TestMAM_RoomCutKeepsGap(t *testing.T) {
+func TestMAM_RoomEmptyPageStops(t *testing.T) {
+	t.Parallel()
+	m := newMAMTest(t, nil)
+	setRoomRec(t, m.c, testRoom, mamRec{Top: "r0", TopTime: rmin(0)})
+	archiveJoin(t, m, JoinOptions{NoHistory: true})
+	q := readMAM(t, m.d)
+	writePeer(t, m.peer, finIQ(q, `complete="false"`, "A", "A"))
+	waitLog(t, m.log, "event=mam_catchup_stopped reason=empty", 1)
+	e := nextEvent[CatchUpEnded](t, m.ch)
+	if e.Room != testRoom || e.Complete || !errors.Is(e.Err, errMAMStop) {
+		t.Fatalf("got %+v, want Complete false Err errMAMStop", e)
+	}
+	wantRoomRec(t, m.c, testRoom, mamRec{Top: "r0", TopTime: rmin(0)})
+	noMsg(t, m.ch)
+	noStanza(t, m.peer, m.d)
+}
+
+func TestMAM_RoomFailedRunDeliversNothing(t *testing.T) {
 	t.Parallel()
 	m := newMAMTest(t, nil)
 	setRoomRec(t, m.c, testRoom, mamRec{Top: "r0", TopTime: rmin(0)})
 	archiveJoin(t, m, JoinOptions{})
 	q := readMAM(t, m.d)
 	answer(t, m.peer, q, []mamRes{roomRes("r5", "bob", 5)}, false)
-	q = readMAM(t, m.d)
-	writePeer(t, m.peer, errIQ(q, "wait", "internal-server-error"))
+	writePeer(t, m.peer, errIQ(readMAM(t, m.d), "wait", "internal-server-error"))
 	waitLog(t, m.log, "event=mam_catchup_failed", 1)
-	wantRoomRec(t, m.c, testRoom, mamRec{Top: "r5", TopTime: rmin(5), GapHigh: "r5", GapLow: "r0", GapTime: rmin(0)})
-	if strings.Contains(m.log.String(), "event=room_mam_done") {
-		t.Fatal("cut catch-up logged as done")
+	e := nextEvent[CatchUpEnded](t, m.ch)
+	if e.Room != testRoom || e.Complete {
+		t.Fatalf("got %+v, want room %s Complete false", e, testRoom)
+	}
+	noMsg(t, m.ch)
+	wantRoomRec(t, m.c, testRoom, mamRec{Top: "r0", TopTime: rmin(0)})
+	if n := strings.Count(m.log.String(), "event=room_mam_done"); n != 0 {
+		t.Fatalf("log has event=room_mam_done, want none:\n%s", m.log)
 	}
 }
 
-func TestMAM_RoomGapStuckStops(t *testing.T) {
+func TestMAM_RoomOldGapRestartsAtGapLow(t *testing.T) {
 	t.Parallel()
 	m := newMAMTest(t, nil)
-	setRoomRec(t, m.c, testRoom, mamRec{Top: "r9", TopTime: rmin(9), GapHigh: "r5", GapLow: "r0", GapTime: rmin(0)})
+	setRoomRec(t, m.c, testRoom, mamRec{Top: "r9", TopTime: rmin(9), GapHigh: "r5", GapLow: "r1", GapTime: rmin(1)})
 	archiveJoin(t, m, JoinOptions{})
 	q := readMAM(t, m.d)
-	answer(t, m.peer, q, []mamRes{roomRes("r9", "bob", 9)}, true)
+	wantPage(t, q, "", rstamp(-4), "20")
+	waitLog(t, m.log, "event=mam_old_gap", 1)
+	answer(t, m.peer, q, []mamRes{roomRes("r7", "bob", 7), roomRes("r8", "bob", 8), roomRes("r9", "bob", 9), roomRes("r10", "bob", 10)}, false)
 	q = readMAM(t, m.d)
-	wantPage(t, q, "r5", rstamp(-5), "20")
-
-	writePeer(t, m.peer, finIQ(q, `complete="false"`, "r5", "r5"))
-	e := nextEvent[CatchUpEnded](t, m.ch)
-	if e.Room != testRoom || e.Complete || !errors.Is(e.Err, errMAMStop) {
-		t.Fatalf("got %+v, want Complete false Err errMAMStop", e)
+	wantPage(t, q, "r7", rstamp(-4), "20")
+	answer(t, m.peer, q, []mamRes{roomRes("r1", "bob", 1), roomRes("r2", "bob", 2), roomRes("r3", "bob", 3)}, false)
+	if got := bodies(t, m.ch, 6); got != "r2 r3 r7 r8 r9 r10" {
+		t.Fatalf("bodies %q, want r2 r3 r7 r8 r9 r10", got)
 	}
-	wantRoomRec(t, m.c, testRoom, mamRec{Top: "r9", TopTime: rmin(9), GapHigh: "r5", GapLow: "r0", GapTime: rmin(0)})
+	if e := nextEvent[CatchUpEnded](t, m.ch); !e.Complete {
+		t.Fatalf("got %+v, want Complete true", e)
+	}
+	wantRoomRec(t, m.c, testRoom, mamRec{Top: "r10", TopTime: rmin(10)})
+	noStanza(t, m.peer, m.d)
+}
+
+func TestMAM_RoomFailedRunResumeOnce(t *testing.T) {
+	t.Parallel()
+	m := newMAMTest(t, nil)
+	setRoomRec(t, m.c, testRoom, mamRec{Top: "r0", TopTime: rmin(0)})
+	archiveJoin(t, m, JoinOptions{})
+	q := readMAM(t, m.d)
+	answer(t, m.peer, q, []mamRes{roomRes("r3", "bob", 3), roomRes("r4", "bob", 4)}, false)
+	writePeer(t, m.peer, errIQ(readMAM(t, m.d), "wait", "internal-server-error"))
+	if e := nextEvent[CatchUpEnded](t, m.ch); e.Complete {
+		t.Fatalf("got %+v, want Complete false", e)
+	}
+	noMsg(t, m.ch)
+	writePeer(t, m.peer, liveRoomMsg("r5", "r5"))
+	if got := bodies(t, m.ch, 1); got != "r5" {
+		t.Fatalf("bodies %q, want r5", got)
+	}
+	resumeRooms(m.c)
+	q = readMAM(t, m.d)
+	answer(t, m.peer, q, []mamRes{roomRes("r4", "bob", 4), roomRes("r5", "bob", 5)}, false)
+	q = readMAM(t, m.d)
+	answer(t, m.peer, q, []mamRes{roomRes("r0", "bob", 0), roomRes("r3", "bob", 3)}, false)
+	if got := bodies(t, m.ch, 2); got != "r3 r4" {
+		t.Fatalf("bodies %q, want r3 r4", got)
+	}
+	waitLog(t, m.log, "event=message_duplicate", 1)
+	if e := nextEvent[CatchUpEnded](t, m.ch); !e.Complete {
+		t.Fatalf("got %+v, want Complete true", e)
+	}
+	noMsg(t, m.ch)
+	wantRoomRec(t, m.c, testRoom, mamRec{Top: "r5", TopTime: rmin(5)})
+}
+
+func TestMAM_RoomStopDeliversNothing(t *testing.T) {
+	t.Run("no first", func(t *testing.T) {
+		t.Parallel()
+		m := newMAMTest(t, nil)
+		setRoomRec(t, m.c, testRoom, mamRec{Top: "r0", TopTime: rmin(0)})
+		archiveJoin(t, m, JoinOptions{})
+		q := readMAM(t, m.d)
+
+		writePeer(t, m.peer, resultMsg(q.To, q.QueryID, roomRes("r5", "bob", 5)), finIQ(q, `complete="false"`, "", ""))
+		waitLog(t, m.log, "event=mam_catchup_stopped reason=stuck", 1)
+		e := nextEvent[CatchUpEnded](t, m.ch)
+		if e.Room != testRoom || e.Complete || !errors.Is(e.Err, errMAMStop) {
+			t.Fatalf("got %+v, want Complete false Err errMAMStop", e)
+		}
+		wantRoomRec(t, m.c, testRoom, mamRec{Top: "r0", TopTime: rmin(0)})
+		noMsg(t, m.ch)
+		noStanza(t, m.peer, m.d)
+	})
+	t.Run("stuck", func(t *testing.T) {
+		t.Parallel()
+		m := newMAMTest(t, nil)
+		setRoomRec(t, m.c, testRoom, mamRec{Top: "r0", TopTime: rmin(0)})
+		archiveJoin(t, m, JoinOptions{})
+		answer(t, m.peer, readMAM(t, m.d), []mamRes{roomRes("r5", "bob", 5)}, false)
+		q := readMAM(t, m.d)
+
+		writePeer(t, m.peer, resultMsg(q.To, q.QueryID, roomRes("r4", "bob", 4)), finIQ(q, `complete="false"`, "r5", "r4"))
+		waitLog(t, m.log, "event=mam_catchup_stopped reason=stuck", 1)
+		e := nextEvent[CatchUpEnded](t, m.ch)
+		if e.Room != testRoom || e.Complete || !errors.Is(e.Err, errMAMStop) {
+			t.Fatalf("got %+v, want Complete false Err errMAMStop", e)
+		}
+		wantRoomRec(t, m.c, testRoom, mamRec{Top: "r0", TopTime: rmin(0)})
+		noMsg(t, m.ch)
+		noStanza(t, m.peer, m.d)
+	})
+	t.Run("unstable", func(t *testing.T) {
+		t.Parallel()
+		m := newMAMTest(t, nil)
+		setRoomRec(t, m.c, testRoom, mamRec{Top: "r0", TopTime: rmin(0)})
+		archiveJoin(t, m, JoinOptions{})
+		q := readMAM(t, m.d)
+		writePeer(t, m.peer, resultMsg(q.To, q.QueryID, roomRes("r5", "bob", 5)), finIQ(q, `complete="false" stable="false"`, "r5", "r5"))
+		waitLog(t, m.log, "event=mam_catchup_stopped reason=unstable", 1)
+		e := nextEvent[CatchUpEnded](t, m.ch)
+		if e.Room != testRoom || e.Complete || !errors.Is(e.Err, errMAMStop) {
+			t.Fatalf("got %+v, want Complete false Err errMAMStop", e)
+		}
+		wantRoomRec(t, m.c, testRoom, mamRec{Top: "r0", TopTime: rmin(0)})
+		noMsg(t, m.ch)
+		noStanza(t, m.peer, m.d)
+	})
+}
+
+func TestMAM_RoomOldGapAgeCut(t *testing.T) {
+	t.Parallel()
+	m := newMAMTest(t, nil)
+	gapTime := time.Now().Add(-10 * 24 * time.Hour)
+	setRoomRec(t, m.c, testRoom, mamRec{Top: "r9", TopTime: rmin(9), GapHigh: "r5", GapLow: "r0", GapTime: gapTime})
+	archiveJoin(t, m, JoinOptions{})
+	q := readMAM(t, m.d)
+	wantPage(t, q, "", gapTime.Add(-mamStartSlack).UTC().Format(time.RFC3339), "20")
+	old := mamRes{"r1", time.Now().Add(-7 * 24 * time.Hour).UTC().Format(time.RFC3339), groupMsg(testRoom, "bob", "m-r1", "<body>r1</body>")}
+	answer(t, m.peer, q, []mamRes{old, roomRes("r2", "bob", 2)}, false)
+	if got := bodies(t, m.ch, 1); got != "r2" {
+		t.Fatalf("bodies %q, want r2", got)
+	}
+	waitLog(t, m.log, "event=mam_room_depth reason=age", 1)
+	if e := nextEvent[CatchUpEnded](t, m.ch); e.Complete {
+		t.Fatalf("got %+v, want Complete false", e)
+	}
+	wantRoomRec(t, m.c, testRoom, mamRec{Top: "r2", TopTime: rmin(2)})
+	noStanza(t, m.peer, m.d)
 }
 
 func TestXEP0045_7_2_14_ArchiveRoomMaxchars0(t *testing.T) {
@@ -773,10 +911,15 @@ func mamDepthPages(t *testing.T, m *mamTest, last func(q mamQ, id int)) {
 func TestMAM_RoomDepthCount(t *testing.T) {
 	t.Parallel()
 	var n atomic.Int32
+	var mu sync.Mutex
+	var ids []string
 	ch := make(chan Event, 64)
 	m := newMAMTest(t, func(cfg *Config) {
 		cfg.OnEvent = func(e Event) {
-			if _, ok := e.(MessageReceived); ok {
+			if r, ok := e.(MessageReceived); ok {
+				mu.Lock()
+				ids = append(ids, r.StanzaID)
+				mu.Unlock()
 				n.Add(1)
 				return
 			}
@@ -812,6 +955,16 @@ func TestMAM_RoomDepthCount(t *testing.T) {
 
 	if e := nextEvent[CatchUpEnded](t, ch); e.Room != testRoom || e.Count != mamRoomMaxCount || e.Complete {
 		t.Fatalf("got %+v, want Count %d and Complete false", e, mamRoomMaxCount)
+	}
+	var want []string
+	for i := 251; i <= 1000; i++ {
+		want = append(want, "p"+strconv.Itoa(i))
+	}
+	mu.Lock()
+	got := slices.Clone(ids)
+	mu.Unlock()
+	if !slices.Equal(got, want) {
+		t.Fatalf("stanza-ids %v, want p251..p1000 ascending", got)
 	}
 	noStanza(t, m.peer, m.d)
 }
@@ -967,31 +1120,6 @@ func TestMAM_RoomDepthAge(t *testing.T) {
 	noStanza(t, m.peer, m.d)
 }
 
-func TestMAM_RoomGapDepthAge(t *testing.T) {
-	t.Parallel()
-	m := newMAMTest(t, nil)
-	gapTime := time.Now().Add(-10 * 24 * time.Hour)
-	setRoomRec(t, m.c, testRoom, mamRec{Top: "r9", TopTime: rmin(9), GapHigh: "r5", GapLow: "r0", GapTime: gapTime})
-	archiveJoin(t, m, JoinOptions{})
-	q := readMAM(t, m.d)
-	wantPage(t, q, "", rstamp(4), "20")
-	answer(t, m.peer, q, []mamRes{roomRes("r9", "bob", 9)}, true)
-	q = readMAM(t, m.d)
-	wantPage(t, q, "r5", gapTime.Add(-mamStartSlack).UTC().Format(time.RFC3339), "20")
-	old := mamRes{"r1", time.Now().Add(-7 * 24 * time.Hour).UTC().Format(time.RFC3339), groupMsg(testRoom, "bob", "m-r1", "<body>r1</body>")}
-	answer(t, m.peer, q, []mamRes{old, roomRes("r4", "bob", 4)}, false)
-	if got := bodies(t, m.ch, 1); got != "r4" {
-		t.Fatalf("bodies %q, want r4", got)
-	}
-	wantLog(t, m.log, "event=mam_room_depth reason=age")
-	if e := nextEvent[CatchUpEnded](t, m.ch); e.Complete {
-		t.Fatalf("got %+v, want Complete false", e)
-	}
-
-	wantRoomRec(t, m.c, testRoom, mamRec{Top: "r9", TopTime: rmin(9)})
-	noStanza(t, m.peer, m.d)
-}
-
 func TestMAM_RoomNewRoomRecord(t *testing.T) {
 	t.Parallel()
 	m := newMAMTest(t, nil)
@@ -1116,50 +1244,6 @@ func TestMAM_RoomRecCacheDroppedOnFailedRejoin(t *testing.T) {
 		t.Fatal("record still in memory after a failed rejoin")
 	}
 	wantRoomRec(t, m.c, testRoom, mamRec{Top: "r0", TopTime: rmin(0)})
-}
-
-func resumeRooms(c *Client) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.roomsSession(true)
-}
-
-func TestMAM_RoomCutResumeOnce(t *testing.T) {
-	t.Parallel()
-	m := newMAMTest(t, nil)
-	setRoomRec(t, m.c, testRoom, mamRec{Top: "r0", TopTime: rmin(0)})
-	archiveJoin(t, m, JoinOptions{})
-	answer(t, m.peer, readMAM(t, m.d), []mamRes{roomRes("r3", "bob", 3), roomRes("r4", "bob", 4)}, false)
-	writePeer(t, m.peer, errIQ(readMAM(t, m.d), "wait", "internal-server-error"))
-	waitLog(t, m.log, "event=mam_catchup_failed", 1)
-	if got := bodies(t, m.ch, 2); got != "r3 r4" {
-		t.Fatalf("bodies %q, want r3 r4", got)
-	}
-	writePeer(t, m.peer, liveRoomMsg("r5", "r5"))
-	if got := bodies(t, m.ch, 1); got != "r5" {
-		t.Fatalf("bodies %q, want r5", got)
-	}
-
-	resumeRooms(m.c)
-	answer(t, m.peer, readMAM(t, m.d), []mamRes{roomRes("r5", "bob", 5), roomRes("r6", "bob", 6)}, false)
-	writePeer(t, m.peer, errIQ(readMAM(t, m.d), "wait", "internal-server-error"))
-	waitLog(t, m.log, "event=mam_catchup_failed", 2)
-	wantRoomRec(t, m.c, testRoom, mamRec{Top: "r6", TopTime: rmin(6), GapHigh: "r5", GapLow: "r0", GapTime: rmin(0)})
-
-	resumeRooms(m.c)
-	answer(t, m.peer, readMAM(t, m.d), nil, true)
-	q := readMAM(t, m.d)
-	if q.Before == nil || *q.Before != "r5" {
-		t.Fatalf("gap query %+v, want before r5", q)
-	}
-	answer(t, m.peer, q, []mamRes{roomRes("r0", "bob", 0), roomRes("r1", "bob", 1), roomRes("r3", "bob", 3), roomRes("r4", "bob", 4)}, false)
-	waitLog(t, m.log, "event=room_mam_done", 1)
-	if got := bodies(t, m.ch, 2); got != "r6 r1" {
-		t.Fatalf("bodies %q, want r6 r1", got)
-	}
-	waitLog(t, m.log, "event=message_duplicate", 3)
-	noMsg(t, m.ch)
-	wantRoomRec(t, m.c, testRoom, mamRec{Top: "r6", TopTime: rmin(6)})
 }
 
 func TestMAM_RoomRejoinMidPageOnce(t *testing.T) {

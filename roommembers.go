@@ -162,6 +162,9 @@ func (c *Client) roomRecipients(ctx context.Context, room string) ([]string, err
 
 func (c *Client) RoomMembers(room string) ([]string, error) {
 	const op = "room members"
+	if err := c.offErr(op, FeatureOMEMO); err != nil {
+		return nil, err
+	}
 	rj, err := roomJID(room)
 	if err != nil {
 		return nil, fmt.Errorf("bisat: %s: room: %w: %w", op, err, ErrInvalidArgument)

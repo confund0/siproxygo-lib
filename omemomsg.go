@@ -156,6 +156,9 @@ func (c *Client) encryptedParts(ctx context.Context, sess *xmpp.Session, o *Send
 }
 
 func (c *Client) SendEncrypted(ctx context.Context, to, body string, o *SendOptions) (id string, err error) {
+	if err := c.offErr("send encrypted", FeatureOMEMO); err != nil {
+		return "", err
+	}
 	if o != nil && o.Replace != "" {
 		if err := c.offErr("send encrypted", FeatureCorrection); err != nil {
 			return "", err
@@ -239,24 +242,22 @@ func (r *rawElem) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
 	return err
 }
 
-func (m *omemoManager) hasNS(ns string) bool {
-	return slices.ContainsFunc(m.backends, func(be omemoBackend) bool { return be.ns() == ns })
-}
+func isOMEMONS(ns string) bool { return ns == omemo.NS || ns == omemo.AxolotlNS }
 
-func (m *omemoManager) encryptedXML(e *encMsg) string {
+func encryptedXML(e *encMsg) string {
 	var b strings.Builder
 	for _, a := range e.Any {
-		if a.Name.Local == "encrypted" && m.hasNS(a.Name.Space) {
+		if a.Name.Local == "encrypted" && isOMEMONS(a.Name.Space) {
 			b.WriteString(a.XML)
 		}
 	}
 	return b.String()
 }
 
-func (m *omemoManager) omemo2Only(e *encMsg) bool {
+func omemo2Only(e *encMsg) bool {
 	has2, has03 := false, false
 	for _, a := range e.Any {
-		if a.Name.Local != "encrypted" || !m.hasNS(a.Name.Space) {
+		if a.Name.Local != "encrypted" || !isOMEMONS(a.Name.Space) {
 			continue
 		}
 		if a.Name.Space == omemo.NS {
@@ -269,7 +270,6 @@ func (m *omemoManager) omemo2Only(e *encMsg) bool {
 }
 
 func (c *Client) receiveEncrypted(base MessageReceived, lang string, msg *msgXML, catchUp bool, reqID string, plainMarkable bool, ack func(to jid.JID, id string, typ stanza.MessageType), real string) bool {
-	m := c.omemo
 	id, from := base.ID, base.From
 	fromJID, jerr := jid.Parse(from)
 	sendAck := func() {
@@ -281,7 +281,7 @@ func (c *Client) receiveEncrypted(base MessageReceived, lang string, msg *msgXML
 	}
 	elems := map[string][][]byte{}
 	for _, a := range msg.Any {
-		if a.Name.Local == "encrypted" && m.hasNS(a.Name.Space) {
+		if a.Name.Local == "encrypted" && isOMEMONS(a.Name.Space) {
 			elems[a.Name.Space] = append(elems[a.Name.Space], []byte(a.XML))
 		}
 	}
@@ -291,7 +291,7 @@ func (c *Client) receiveEncrypted(base MessageReceived, lang string, msg *msgXML
 	if len(elems) == 0 {
 
 		ev := DecryptFailed{ID: id, From: from, To: base.To, Type: base.Type, Sent: base.Sent, StanzaID: base.StanzaID, Delay: base.Delay, Source: base.Source, JID: base.JID, RoomSource: base.RoomSource, OccupantID: base.OccupantID, Err: errOMEMOMalformed}
-		if !slices.ContainsFunc(msg.EME, func(x emeXML) bool { return m.hasNS(x.Namespace) }) {
+		if !slices.ContainsFunc(msg.EME, func(x emeXML) bool { return isOMEMONS(x.Namespace) }) {
 			ev.Namespace, ev.Err = msg.EME[0].Namespace, ErrEncryptionUnsupported
 		}
 		c.log.Debug("encrypted message not read", "event", "decrypt_failed", "id", id, "namespace", ev.Namespace, "err", ev.Err)
@@ -300,6 +300,9 @@ func (c *Client) receiveEncrypted(base MessageReceived, lang string, msg *msgXML
 		c.emit(ev)
 		c.mu.Unlock()
 		return true
+	}
+	if c.omemo == nil || c.omemoRemoved.Load() {
+		return c.omemoOff(base, elems, sendAck)
 	}
 	defer c.flushDevices()
 
@@ -376,6 +379,7 @@ func (c *Client) receiveEncrypted(base MessageReceived, lang string, msg *msgXML
 	}
 
 	trust := res.Trust.public()
+	m := c.omemo
 	c.log.Debug("omemo message in", "event", "omemo_message_in", "jk", m.st.logJK(sender), "device_id", res.Device, "version", res.Version,
 		"kex", res.KEX, "new_session", res.NewSession, "empty", res.Empty, "trust", trust)
 	if res.TimeSkew {
@@ -494,6 +498,44 @@ func (c *Client) receiveEncrypted(base MessageReceived, lang string, msg *msgXML
 	base.Replace, base.ReplyTo, base.ReplyID = replace, replyTo, replyID
 	base.Markable = (plainMarkable || extra.Markable) && extra.Displayed == ""
 	c.emit(base)
+	c.mu.Unlock()
+	return true
+}
+
+func (c *Client) omemoOff(base MessageReceived, elems map[string][][]byte, sendAck func()) bool {
+	id, from := base.ID, base.From
+	var device uint32
+	var version Version
+	var namespace string
+	parsed, empty := false, true
+	for _, be := range omemoBackends() {
+		raw := elems[be.ns()]
+		if raw == nil {
+			continue
+		}
+		if namespace == "" {
+			namespace = be.ns()
+		}
+		pe, err := be.parseElement(raw[0])
+		if err != nil {
+			empty = false
+			continue
+		}
+		if !parsed {
+			device, version, namespace, parsed = pe.SID, be.version(), be.ns(), true
+		}
+		if pe.Payload != nil {
+			empty = false
+		}
+	}
+	if parsed && empty {
+		c.log.Debug("omemo message dropped", "event", "omemo_message_dropped", "id", id, "empty", true, "reason", "omemo_off")
+		return true
+	}
+	c.log.Debug("encrypted message not read", "event", "decrypt_failed", "id", id, "reason", "omemo_off")
+	sendAck()
+	c.mu.Lock()
+	c.emit(DecryptFailed{ID: id, From: from, To: base.To, Type: base.Type, Sent: base.Sent, StanzaID: base.StanzaID, Delay: base.Delay, Source: base.Source, Device: device, Version: version, Namespace: namespace, JID: base.JID, RoomSource: base.RoomSource, OccupantID: base.OccupantID, Err: fmt.Errorf("bisat: omemo off: %w", ErrEncryptionUnsupported)})
 	c.mu.Unlock()
 	return true
 }
@@ -652,6 +694,10 @@ func (c *Client) afterReceive(sender string, res omemoResult, err error) {
 	defer c.mu.Unlock()
 	if c.sess == nil {
 		c.log.Debug("omemo tasks dropped", "event", "task_dropped", "task", "after_receive", "reason", "no_session")
+		return
+	}
+	if c.omemoRemoved.Load() {
+		c.log.Debug("omemo tasks dropped", "event", "task_dropped", "task", "after_receive", "reason", "removed")
 		return
 	}
 

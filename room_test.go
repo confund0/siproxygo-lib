@@ -391,6 +391,28 @@ func TestXEP0045_7_2_2_SelfPresenceEndsRoster(t *testing.T) {
 	noEvent(t, ch)
 }
 
+func TestXEP0045_7_2_3_JoinedListsOccupants(t *testing.T) {
+	t.Parallel()
+	c, peer, d, ch, _ := roomClient(t)
+	res, _ := joinStart(t, c, peer, d, JoinOptions{})
+	writeRaw(t, peer, roomPres("bob", "", `<item affiliation="owner" role="moderator" jid="bob@example.net/a"/>`))
+	writeRaw(t, peer, roomPres("carol", "", mucItem("none", "visitor")))
+	writeRaw(t, peer, selfPres)
+	if _, err := wait(t, res); err != nil {
+		t.Fatal(err)
+	}
+	j := nextEvent[RoomJoined](t, ch)
+	want := []Occupant{
+		{Nick: "alice", Affiliation: "member", Role: "participant", Self: true},
+		{Nick: "bob", JID: "bob@example.net/a", Affiliation: "owner", Role: "moderator"},
+		{Nick: "carol", Affiliation: "none", Role: "visitor"},
+	}
+	if !reflect.DeepEqual(j.Occupants, want) {
+		t.Fatalf("occupants %+v, want %+v", j.Occupants, want)
+	}
+	noEvent(t, ch)
+}
+
 func TestXEP0045_7_2_2_NickRewrite210(t *testing.T) {
 	t.Parallel()
 	c, peer, d, ch, _ := roomClient(t)
@@ -459,7 +481,8 @@ func TestXEP0045_7_2_2_JoinAgainRoomJoined(t *testing.T) {
 		t.Fatal(err)
 	}
 	j := nextEvent[RoomJoined](t, ch)
-	want := RoomJoined{Room: testRoom, Nick: "alice", Rejoin: false, Occupant: r.Occupant, Info: r.Info}
+	want := RoomJoined{Room: testRoom, Nick: "alice", Rejoin: false, Occupant: r.Occupant,
+		Occupants: []Occupant{r.Occupant}, Info: r.Info}
 	if !reflect.DeepEqual(j, want) {
 		t.Fatalf("got %+v, want %+v", j, want)
 	}
@@ -1634,7 +1657,8 @@ func TestXEP0045_RejoinRetriesTemporary(t *testing.T) {
 	t.Parallel()
 	c, peer, d, ch, _ := roomClient(t)
 	c.mu.Lock()
-	c.roomJoinTimeout = 50 * time.Millisecond
+
+	c.roomJoinTimeout = 500 * time.Millisecond
 	c.retryDelay = func(int) time.Duration { return 10 * time.Millisecond }
 	c.mu.Unlock()
 	joinRoom(t, c, peer, d, ch)

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"strings"
 	"testing"
 	"time"
 
@@ -404,4 +405,57 @@ func TestRFC6120_8_1_2_ResponseFrom(t *testing.T) {
 			t.Error("the spoofed reply did not reach the handler")
 		}
 	})
+}
+
+type hookHold struct{ f func() }
+
+func (h *hookHold) Token() (xml.Token, error) {
+	if h.f != nil {
+		h.f()
+		h.f = nil
+	}
+	return nil, io.EOF
+}
+
+func TestSession_ReplyBeatsClose(t *testing.T) {
+	seen := make(chan struct{}, 1)
+	cs := xmpptest.NewClientServer(
+		xmpptest.ClientHandlerFunc(func(toks xmlstream.TokenReadEncoder, start *xml.StartElement) error {
+			if start.Name.Local == "message" {
+				seen <- struct{}{}
+			}
+			_, err := xmlstream.Copy(xmlstream.Discard(), toks)
+			return err
+		}),
+		xmpptest.ServerHandlerFunc(func(toks xmlstream.TokenReadEncoder, start *xml.StartElement) error {
+			_, err := xmlstream.Copy(xmlstream.Discard(), toks)
+			return err
+		}),
+	)
+	t.Cleanup(func() {
+		if err := cs.Close(); err != nil {
+			t.Errorf("error closing client/server: %v", err)
+		}
+	})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	hold := &hookHold{f: func() {
+		r := xml.NewDecoder(strings.NewReader(
+			`<iq xmlns="jabber:client" type="result" id="probe1"></iq>` +
+				`<message xmlns="jabber:client" id="m1"></message>`))
+		if err := cs.Server.Send(ctx, r); err != nil {
+			t.Errorf("send reply: %v", err)
+		}
+		if err := cs.Server.Send(ctx, r); err != nil {
+			t.Errorf("send message: %v", err)
+		}
+		<-seen
+		xmpp.FailIQWaiters(cs.Client, xmpp.ErrOutputStreamClosed)
+	}}
+	resp, err := cs.Client.SendIQElement(ctx, hold, stanza.IQ{ID: "probe1", Type: stanza.GetIQ})
+	if err != nil {
+		t.Fatalf("SendIQElement = %v, want the reply", err)
+	}
+	resp.Close()
 }

@@ -57,6 +57,9 @@ type Device struct {
 }
 
 func (c *Client) OwnFingerprint() string {
+	if c.omemo == nil {
+		return ""
+	}
 	m := c.omemo
 	m.mu.Lock()
 	ik := m.own.IK.Public()
@@ -85,12 +88,18 @@ func (c *Client) fingerprint(ik []byte) string {
 }
 
 func (c *Client) OMEMODeviceID() uint32 {
+	if c.omemo == nil {
+		return 0
+	}
 	c.omemo.mu.Lock()
 	defer c.omemo.mu.Unlock()
 	return c.omemo.own.DeviceID
 }
 
 func (c *Client) Devices(ctx context.Context, jid string) ([]Device, error) {
+	if err := c.offErr("devices", FeatureOMEMO); err != nil {
+		return nil, err
+	}
 	bare, err := bareOf(jid)
 	if err != nil {
 		return nil, fmt.Errorf("bisat: devices: address: %w: %w", err, ErrInvalidArgument)
@@ -121,6 +130,9 @@ func (c *Client) Devices(ctx context.Context, jid string) ([]Device, error) {
 }
 
 func (c *Client) KnownDevices(jid string) ([]Device, error) {
+	if err := c.offErr("known devices", FeatureOMEMO); err != nil {
+		return nil, err
+	}
 	bare, err := bareOf(jid)
 	if err != nil {
 		return nil, fmt.Errorf("bisat: known devices: address: %w: %w", err, ErrInvalidArgument)
@@ -194,6 +206,9 @@ func (m *omemoManager) setNewIK(bare string, rid uint32, ik []byte) error {
 }
 
 func (c *Client) SetTrust(jid string, id uint32, t Trust) error {
+	if err := c.offErr("set trust", FeatureOMEMO); err != nil {
+		return err
+	}
 	bare, err := bareOf(jid)
 	if err != nil {
 		return fmt.Errorf("bisat: set trust: address: %w: %w", err, ErrInvalidArgument)
@@ -219,6 +234,9 @@ func (c *Client) SetTrust(jid string, id uint32, t Trust) error {
 }
 
 func (c *Client) VerifyFingerprint(jid string, id uint32, fp string) (verifiedNow bool, err error) {
+	if err := c.offErr("verify fingerprint", FeatureOMEMO); err != nil {
+		return false, err
+	}
 	bare, err := bareOf(jid)
 	if err != nil {
 		return false, fmt.Errorf("bisat: verify fingerprint: address: %w: %w", err, ErrInvalidArgument)
@@ -288,6 +306,9 @@ func (m *omemoManager) verifyFingerprint(bare string, id uint32, ik []byte) (out
 }
 
 func (c *Client) ResetSession(ctx context.Context, jid string, id uint32) error {
+	if err := c.offErr("reset session", FeatureOMEMO); err != nil {
+		return err
+	}
 	bare, err := bareOf(jid)
 	if err != nil {
 		return fmt.Errorf("bisat: reset session: address: %w: %w", err, ErrInvalidArgument)
@@ -317,6 +338,9 @@ func (c *Client) ResetSession(ctx context.Context, jid string, id uint32) error 
 }
 
 func (c *Client) ClearOtherDevices(ctx context.Context) error {
+	if err := c.offErr("clear other devices", FeatureOMEMO); err != nil {
+		return err
+	}
 	c.mu.Lock()
 	sess, wipe, sessCtx := c.sess, c.omemoWipe, c.sessCtx
 	c.mu.Unlock()
@@ -341,6 +365,39 @@ func (c *Client) ClearOtherDevices(ctx context.Context) error {
 		return ctx.Err()
 	case <-sessCtx.Done():
 		return fmt.Errorf("bisat: clear other devices: %w", ErrNotConnected)
+	}
+}
+
+func (c *Client) RemoveOwnDevice(ctx context.Context) error {
+	if c.off[FeatureOMEMO] {
+		return c.offErr("remove own device", FeatureOMEMO)
+	}
+	c.mu.Lock()
+	sess, wipe, sessCtx := c.sess, c.omemoWipe, c.sessCtx
+	c.mu.Unlock()
+	if sess == nil {
+		return fmt.Errorf("bisat: remove own device: %w", ErrNotConnected)
+	}
+	c.omemoRemoved.Store(true)
+	c.log.Debug("omemo remove start", "event", "omemo_remove_start", "device_id", c.omemo.ownDev().DeviceID)
+	done := make(chan error, 1)
+	select {
+	case wipe <- omemoWipeReq{ctx: ctx, done: done, remove: true}:
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-sessCtx.Done():
+		return fmt.Errorf("bisat: remove own device: %w", ErrNotConnected)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			return fmt.Errorf("bisat: remove own device: %w", err)
+		}
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-sessCtx.Done():
+		return fmt.Errorf("bisat: remove own device: %w", ErrNotConnected)
 	}
 }
 

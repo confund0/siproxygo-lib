@@ -47,7 +47,7 @@ func TestFeaturesOff_NewUnknownName(t *testing.T) {
 
 func TestFeaturesOff_Disco(t *testing.T) {
 	t.Parallel()
-	off := []Feature{FeatureCalls, FeatureReceipts, FeatureCorrection, FeatureIdle, FeatureChatStates}
+	off := []Feature{FeatureCalls, FeatureReceipts, FeatureCorrection, FeatureIdle, FeatureChatStates, FeatureOMEMO}
 	c, _ := offClient(t, off...)
 	out := feedOut(t, c, `<iq xmlns="jabber:client" type="get" id="d1" from="bob@example.net/x"><query xmlns="http://jabber.org/protocol/disco#info"/></iq>`)
 	_, inf := ownInfoReply(t, out)

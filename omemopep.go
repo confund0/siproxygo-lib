@@ -210,6 +210,11 @@ func (c *Client) watchDevices(bare string) {
 
 func (c *Client) deviceListHandler(be omemoBackend) pepHandler {
 	return func(e pepEvent) {
+		if c.omemoRemoved.Load() {
+
+			c.log.Debug("omemo device list push dropped", "event", "omemo_push_dropped", "reason", "removed")
+			return
+		}
 		var l []omemo.ListedDevice
 		if len(e.Items) > 0 {
 
@@ -250,6 +255,13 @@ func (c *Client) applyDeviceEvent(be omemoBackend, bare string, l []omemo.Listed
 	if bare != c.jid.Bare().String() {
 		return
 	}
+	if c.omemoRemoved.Load() {
+
+		if hasOwn {
+			c.log.Debug("omemo own list after removal", "event", "omemo_removed_listed")
+		}
+		return
+	}
 	if !hasOwn {
 		c.log.Debug("omemo own device id missing", "event", "omemo_own_id_missing")
 		c.kickOMEMO()
@@ -280,8 +292,9 @@ func (c *Client) kickOMEMO() {
 }
 
 type omemoWipeReq struct {
-	ctx  context.Context
-	done chan error
+	ctx    context.Context
+	done   chan error
+	remove bool
 }
 
 func (c *Client) omemoWorker(ctx context.Context, kick <-chan struct{}, wipe <-chan omemoWipeReq) {
@@ -293,13 +306,28 @@ func (c *Client) omemoWorker(ctx context.Context, kick <-chan struct{}, wipe <-c
 		case <-ctx.Done():
 			return
 		case <-kick:
+			if c.omemoRemoved.Load() {
+				c.log.Debug("omemo removed", "event", "omemo_removed_skip")
+				continue
+			}
 			c.omemoSync(ctx, published, false)
 		case <-tick.C:
+			if c.omemoRemoved.Load() {
+				continue
+			}
 			c.omemoSync(ctx, published, false)
 		case req := <-wipe:
 			rctx, cancel := context.WithCancel(ctx)
 			stop := context.AfterFunc(req.ctx, cancel)
-			err := c.omemoSync(rctx, published, true)
+			var err error
+			switch {
+			case req.remove:
+				err = c.omemoRemove(rctx)
+			case c.omemoRemoved.Load():
+				err = fmt.Errorf("omemo removed: %w", ErrNotAllowed)
+			default:
+				err = c.omemoSync(rctx, published, true)
+			}
 			stop()
 			cancel()
 			req.done <- err
@@ -479,6 +507,48 @@ func (c *Client) omemoSyncRun(ctx context.Context, published map[Version]omemo.B
 		}
 	}
 	return false, nil
+}
+
+func (c *Client) omemoRemove(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, omemoSyncTimeout)
+	defer cancel()
+	m := c.omemo
+	bare := c.jid.Bare().String()
+	own := m.ownDev().DeviceID
+	for _, be := range m.backends {
+		v := be.version()
+		list, err := c.fetchDeviceList(ctx, be, bare)
+		if err != nil {
+			return err
+		}
+		listed := slices.ContainsFunc(list, func(d omemo.ListedDevice) bool { return d.ID == own })
+		if listed {
+			want := slices.DeleteFunc(slices.Clone(list), func(d omemo.ListedDevice) bool { return d.ID == own })
+			payload, err := be.devicesPayload(want)
+			if err != nil {
+				return err
+			}
+			if _, err := c.publishPEP(ctx, be.devicesNode(), deviceListItem, payload, be.devicesOpts()); err != nil {
+				return err
+			}
+			if _, err := c.applyDevices(v, bare, want); err != nil {
+				return err
+			}
+		}
+		node, item := be.bundleItem(own)
+		if v == omemoAxolotl {
+			if err := c.deletePEPNode(ctx, node); err != nil {
+				return err
+			}
+		} else if err := c.retractPEP(ctx, node, item); err != nil {
+			var se *StanzaError
+			if !errors.As(err, &se) || se.Condition != "item-not-found" {
+				return err
+			}
+		}
+		c.log.Debug("omemo device removed", "event", "omemo_device_removed", "version", v, "listed", listed)
+	}
+	return nil
 }
 
 func sameDevices(a, b []omemo.ListedDevice) bool {

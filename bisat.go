@@ -197,6 +197,7 @@ type Client struct {
 	omemoWipe      chan omemoWipeReq
 	omemoSynced    bool
 	omemoOwnLogged bool
+	omemoRemoved   atomic.Bool
 
 	omemoReplied   map[omemoAddr]bool
 	omemoRefreshed map[string]bool
@@ -368,7 +369,7 @@ func New(cfg Config) (*Client, error) {
 	}
 	for _, f := range cfg.Off {
 		switch f {
-		case FeatureCalls, FeatureReceipts, FeatureCorrection, FeatureIdle, FeatureChatStates:
+		case FeatureCalls, FeatureReceipts, FeatureCorrection, FeatureIdle, FeatureChatStates, FeatureOMEMO:
 		default:
 			return nil, fmt.Errorf("bisat: Off: unknown feature %q: %w", f, ErrInvalidArgument)
 		}
@@ -497,18 +498,20 @@ func New(cfg Config) (*Client, error) {
 	if err := c.store.init(c.log); err != nil {
 		return nil, err
 	}
-	if c.omemo, err = newOMEMOManager(omemoStore{s: c.store, log: c.log, lc: &sync.Map{}}, c.jid.Bare().String(), omemoBackends(), c.fetchBundle, time.Now()); err != nil {
-		return nil, fmt.Errorf("bisat: omemo: %w", err)
-	}
-	c.omemo.choose = cfg.ChooseVersion
-	c.omemo.trustHook = cfg.TrustNewKey
-	c.omemo.dropGone = cfg.DropGoneOwnDevices
-	c.omemo.label = cfg.DeviceLabel
-	c.omemo.kick = c.kickOMEMO
-	c.omemo.sceHint = func(bare string) bool { return c.capsAll(bare, sce.NS) }
-	c.subscribeDevices = c.subscribePEP
-	for _, be := range c.omemo.backends {
-		c.onPEP(be.devicesNode(), c.deviceListHandler(be))
+	if !c.off[FeatureOMEMO] {
+		if c.omemo, err = newOMEMOManager(omemoStore{s: c.store, log: c.log, lc: &sync.Map{}}, c.jid.Bare().String(), omemoBackends(), c.fetchBundle, time.Now()); err != nil {
+			return nil, fmt.Errorf("bisat: omemo: %w", err)
+		}
+		c.omemo.choose = cfg.ChooseVersion
+		c.omemo.trustHook = cfg.TrustNewKey
+		c.omemo.dropGone = cfg.DropGoneOwnDevices
+		c.omemo.label = cfg.DeviceLabel
+		c.omemo.kick = c.kickOMEMO
+		c.omemo.sceHint = func(bare string) bool { return c.capsAll(bare, sce.NS) }
+		c.subscribeDevices = c.subscribePEP
+		for _, be := range c.omemo.backends {
+			c.onPEP(be.devicesNode(), c.deviceListHandler(be))
+		}
 	}
 	c.onPEP(bookmarks.NS, c.bookmarkHandler)
 	c.onPEP(nsAvatarMetadata, c.avatarHandler)
@@ -667,11 +670,13 @@ func (c *Client) connect(ctx context.Context, run *connectRun) error {
 
 		c.resetHoldPing()
 	}
-	if !c.omemoSynced {
-		c.omemoKick <- struct{}{}
+	if c.omemo != nil {
+		if !c.omemoSynced {
+			c.omemoKick <- struct{}{}
+		}
+		kick, wipe := c.omemoKick, c.omemoWipe
+		c.goSess("omemo worker", func(ctx context.Context) { c.omemoWorker(ctx, kick, wipe) })
 	}
-	kick, wipe := c.omemoKick, c.omemoWipe
-	c.goSess("omemo worker", func(ctx context.Context) { c.omemoWorker(ctx, kick, wipe) })
 	c.startCallSender(sess)
 
 	if resumed && c.chatInitOK {
@@ -778,7 +783,9 @@ func (c *Client) dialTLS(ctx context.Context, t target) (conn net.Conn, cfg *tls
 	}
 	if c.directTLS {
 
-		cfg.NextProtos = []string{"xmpp-client"}
+		if cfg.NextProtos == nil {
+			cfg.NextProtos = []string{"xmpp-client"}
+		}
 		conn = tls.Client(conn, cfg)
 	}
 	return conn, cfg, verified, stop, nil

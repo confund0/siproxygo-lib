@@ -438,6 +438,7 @@ type RoomJoined struct {
 	Codes      []int
 	Rejoin     bool
 	Occupant   Occupant
+	Occupants  []Occupant
 	Info       DiscoInfo
 }
 

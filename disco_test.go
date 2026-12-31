@@ -25,6 +25,7 @@ import (
 	"github.com/confund0/siproxygo-lib/internal/xmpp/disco/info"
 	"github.com/confund0/siproxygo-lib/internal/xmpp/muc"
 	"github.com/confund0/siproxygo-lib/internal/xmpp/oob"
+	"github.com/confund0/siproxygo-lib/internal/xmpp/paging"
 	"github.com/confund0/siproxygo-lib/internal/xmpp/ping"
 )
 
@@ -87,6 +88,7 @@ type peerQuery struct {
 		XMLName xml.Name
 		Attrs   []xml.Attr `xml:",any,attr"`
 		After   string     `xml:"http://jabber.org/protocol/rsm set>after"`
+		Max     string     `xml:"http://jabber.org/protocol/rsm set>max"`
 	} `xml:"query"`
 }
 
@@ -106,6 +108,16 @@ func reply(t *testing.T, peer net.Conn, q peerQuery, payload string) {
 	if err != nil {
 		t.Fatal(err)
 	}
+}
+
+func replyInfo(t *testing.T, peer net.Conn, d *xml.Decoder, features ...string) {
+	t.Helper()
+	q := readQuery(t, d)
+	var payload strings.Builder
+	for _, f := range features {
+		fmt.Fprintf(&payload, `<feature var="%s"/>`, f)
+	}
+	reply(t, peer, q, payload.String())
 }
 
 func ownInfoReply(t *testing.T, out string) (typ string, inf disco.Info) {
@@ -240,6 +252,7 @@ func TestXEP0030_4_1_ItemChildIgnored(t *testing.T) {
 		items, err := c.DiscoItems(context.Background(), "example.net", "")
 		ch <- res{items, err}
 	}()
+	replyInfo(t, peer, d)
 	reply(t, peer, readQuery(t, d), `<item jid="a.example.net" name="A"><x xmlns="urn:example:foo">junk</x></item>`)
 	r := <-ch
 	if want := []DiscoItem{{JID: "a.example.net", Name: "A"}}; r.err != nil || !slices.Equal(r.items, want) {
@@ -259,14 +272,20 @@ func TestXEP0030_4_2_NoEmptyNode(t *testing.T) {
 		_, err := c.DiscoItems(context.Background(), "example.net", "")
 		errc <- err
 	}()
-	for _, ns := range []string{disco.NSInfo, disco.NSItems} {
-		q := readQuery(t, d)
-		hasNode := slices.ContainsFunc(q.Query.Attrs, func(a xml.Attr) bool { return a.Name.Local == "node" })
-		if q.Query.XMLName.Space != ns || hasNode {
-			t.Fatalf("query %+v, want %s with no node", q.Query, ns)
-		}
-		reply(t, peer, q, "")
+	q := readQuery(t, d)
+	hasNode := slices.ContainsFunc(q.Query.Attrs, func(a xml.Attr) bool { return a.Name.Local == "node" })
+	if q.Query.XMLName.Space != disco.NSInfo || hasNode {
+		t.Fatalf("query %+v, want %s with no node", q.Query, disco.NSInfo)
 	}
+	reply(t, peer, q, "")
+
+	replyInfo(t, peer, d)
+	q = readQuery(t, d)
+	hasNode = slices.ContainsFunc(q.Query.Attrs, func(a xml.Attr) bool { return a.Name.Local == "node" })
+	if q.Query.XMLName.Space != disco.NSItems || hasNode {
+		t.Fatalf("query %+v, want %s with no node", q.Query, disco.NSItems)
+	}
+	reply(t, peer, q, "")
 	if err := <-errc; err != nil {
 		t.Fatal(err)
 	}
@@ -287,7 +306,11 @@ func TestDiscoItems_PagesFollowed(t *testing.T) {
 		items, err := c.DiscoItems(context.Background(), "example.net", "")
 		ch <- res{items, err}
 	}()
+	replyInfo(t, peer, d, paging.NS)
 	q := readQuery(t, d)
+	if q.Query.Max != "100" || q.Query.After != "" {
+		t.Fatalf("first query set max=%q after=%q, want max=100 after=\"\"", q.Query.Max, q.Query.After)
+	}
 	reply(t, peer, q, `<item jid="a.example.net"/><item jid="b.example.net"/>`+
 		`<set xmlns="http://jabber.org/protocol/rsm"><first index="0">a</first><last>b</last><count>3</count></set>`)
 	q = readQuery(t, d)
@@ -308,6 +331,31 @@ func TestDiscoItems_PagesFollowed(t *testing.T) {
 	}
 }
 
+func TestXEP0059_4_NoRSMFeatureNoSet(t *testing.T) {
+	t.Parallel()
+	c, peer, d := servedClient(t, testConfig())
+	type res struct {
+		items []DiscoItem
+		err   error
+	}
+	ch := make(chan res, 1)
+	go func() {
+		items, err := c.DiscoItems(context.Background(), "example.net", "")
+		ch <- res{items, err}
+	}()
+	replyInfo(t, peer, d)
+	q := readQuery(t, d)
+	if q.Query.Max != "" || q.Query.After != "" {
+		t.Fatalf("query set max=%q after=%q, want no set", q.Query.Max, q.Query.After)
+	}
+	reply(t, peer, q, `<item jid="a.example.net"/>`)
+	r := <-ch
+	want := []DiscoItem{{JID: "a.example.net"}}
+	if r.err != nil || !slices.Equal(r.items, want) {
+		t.Fatalf("got %+v, %v; want %+v", r.items, r.err, want)
+	}
+}
+
 func TestDiscoItems_StopsAtLimit(t *testing.T) {
 	t.Parallel()
 	c, peer, d := servedClient(t, testConfig())
@@ -320,6 +368,7 @@ func TestDiscoItems_StopsAtLimit(t *testing.T) {
 	for i := range maxDiscoItems + 1 {
 		fmt.Fprintf(&items, `<item jid="%d.example.net"/>`, i)
 	}
+	replyInfo(t, peer, d)
 	reply(t, peer, readQuery(t, d), items.String())
 	if err := <-errc; err == nil || !strings.Contains(err.Error(), "more than") {
 		t.Fatalf("DiscoItems: %v, want the limit error", err)

@@ -21,12 +21,13 @@ import (
 	"github.com/confund0/siproxygo-lib/internal/xmpp/jid"
 	"github.com/confund0/siproxygo-lib/internal/xmpp/muc"
 	"github.com/confund0/siproxygo-lib/internal/xmpp/oob"
+	"github.com/confund0/siproxygo-lib/internal/xmpp/paging"
 	"github.com/confund0/siproxygo-lib/internal/xmpp/stanza"
 )
 
 const defaultCapsNode = "https://github.com/confund0/siproxygo-lib"
 
-const maxDiscoItems = 10000
+const maxDiscoItems = 50000
 
 type DiscoIdentity struct{ Category, Type, Name, Lang string }
 
@@ -202,8 +203,19 @@ func (c *Client) DiscoItems(ctx context.Context, to, node string) ([]DiscoItem, 
 	if sess == nil {
 		return nil, fmt.Errorf("bisat: disco items: %w", ErrNotConnected)
 	}
+	rsm, err := c.HasFeature(ctx, to, paging.NS)
+	if err != nil {
+		c.log.Debug("disco items no info", "event", "disco_items_no_info", "jid", j, "err", err)
+		rsm = false
+	}
+	c.log.Debug("disco items rsm", "event", "disco_items_rsm", "jid", j, "rsm", rsm)
 
-	iter := disco.FetchItemsIQ(ctx, node, stanza.IQ{To: j}, sess)
+	var iter *disco.ItemIter
+	if rsm {
+		iter = disco.FetchItemsMaxIQ(ctx, node, 100, stanza.IQ{To: j}, sess)
+	} else {
+		iter = disco.FetchItemsIQ(ctx, node, stanza.IQ{To: j}, sess)
+	}
 	var list []DiscoItem
 	for iter.Next() {
 		if len(list) == maxDiscoItems {

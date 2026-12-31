@@ -35,6 +35,20 @@ func TestXEP0085_4_Feature(t *testing.T) {
 	}
 }
 
+func TestXEP0085_2_UnknownStateRefused(t *testing.T) {
+	t.Parallel()
+	c, _, _ := servedClient(t, testConfig())
+	c.mu.Lock()
+	c.contacts["bob@example.net"] = "both"
+	c.mu.Unlock()
+	full := "bob@example.net/a"
+	chattyCaps(c, full)
+	bad := ChatState(`composing/><body>hi</body><active`)
+	if err := c.SendChatState(context.Background(), full, bad); !errors.Is(err, ErrInvalidArgument) {
+		t.Fatalf("got %v, want ErrInvalidArgument", err)
+	}
+}
+
 func TestXEP0085_5_1_NeedsFeature(t *testing.T) {
 	t.Parallel()
 	c, _, d := servedClient(t, testConfig())

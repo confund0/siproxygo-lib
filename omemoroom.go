@@ -13,6 +13,9 @@ import (
 
 func (c *Client) SendRoomEncrypted(ctx context.Context, room, body string, o *SendOptions) (id string, err error) {
 	const op = "send room encrypted"
+	if err := c.offErr(op, FeatureOMEMO); err != nil {
+		return "", err
+	}
 	if o != nil && o.Replace != "" {
 		if err := c.offErr(op, FeatureCorrection); err != nil {
 			return "", err

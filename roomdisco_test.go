@@ -30,6 +30,7 @@ func TestXEP0045_6_1_RoomServicesFilter(t *testing.T) {
 		list, err := c.RoomServices(ctx)
 		ch <- res{list, err}
 	}()
+	replyInfo(t, peer, d)
 	reply(t, peer, readQuery(t, d), `<item jid="conference.example.net"/>`+
 		`<item jid="irc.example.net"/>`+
 		`<item jid="gw.example.net"/>`+
@@ -84,6 +85,7 @@ func TestXEP0045_6_1_RoomServicesNone(t *testing.T) {
 		list, err := c.RoomServices(context.Background())
 		ch <- res{list, err}
 	}()
+	replyInfo(t, peer, d)
 	reply(t, peer, readQuery(t, d), `<item jid="pubsub.example.net"/>`)
 	for i := 0; i < 2; i++ {
 		q := readQuery(t, d)
@@ -103,6 +105,7 @@ func TestXEP0045_6_1_RoomServicesItemsError(t *testing.T) {
 		_, err := c.RoomServices(context.Background())
 		errc <- err
 	}()
+	replyInfo(t, peer, d)
 	q := readQuery(t, d)
 	if _, err := io.WriteString(peer, `<iq xmlns="jabber:client" type="error" from="example.net" id="`+q.ID+`">`+
 		`<error type="cancel"><item-not-found xmlns="urn:ietf:params:xml:ns:xmpp-stanzas"/></error></iq>`); err != nil {
@@ -124,6 +127,7 @@ func TestXEP0045_6_1_RoomServicesCtxDeadline(t *testing.T) {
 		_, err := c.RoomServices(ctx)
 		errc <- err
 	}()
+	replyInfo(t, peer, d)
 	reply(t, peer, readQuery(t, d), `<item jid="conference.example.net"/>`)
 
 	readQuery(t, d)
@@ -152,6 +156,7 @@ func TestXEP0030_6_2_ServiceItemsCap(t *testing.T) {
 	for i := 0; i < 25; i++ {
 		items.WriteString(`<item jid="svc` + strconv.Itoa(i) + `.example.net"/>`)
 	}
+	replyInfo(t, peer, d)
 	reply(t, peer, readQuery(t, d), items.String())
 
 	want := map[string]bool{"example.net": true}

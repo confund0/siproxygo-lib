@@ -151,6 +151,17 @@ func wantPage(t *testing.T, q mamQ, before, start, max string) {
 	}
 }
 
+func wantNext(t *testing.T, q mamQ, after, start, max string) {
+	t.Helper()
+	if q.Before != nil || q.After != after || q.Start != start || q.Max != max {
+		b := "<none>"
+		if q.Before != nil {
+			b = *q.Before
+		}
+		t.Fatalf("query before=%q after=%q start=%q max=%q, want after=%q start=%q max=%q", b, q.After, q.Start, q.Max, after, start, max)
+	}
+}
+
 type mamRes struct{ id, stamp, inner string }
 
 func minute(n int) time.Time { return time.Date(2026, 1, 1, 0, n, 0, 0, time.UTC) }
@@ -402,14 +413,14 @@ func TestXEP0313_4_3_2_PagesWithoutCount(t *testing.T) {
 	done := runCatchup(m.c, true)
 	start := minute(-5).Format(time.RFC3339)
 	q := readMAM(t, m.d)
-	wantPage(t, q, "", start, "20")
+	wantNext(t, q, "r0", start, "20")
 
-	answer(t, m.peer, q, []mamRes{res("r3", 3), res("r4", 4)}, false)
+	answer(t, m.peer, q, []mamRes{res("r1", 1), res("r2", 2)}, false)
 	q = readMAM(t, m.d)
-	wantPage(t, q, "r3", start, "20")
-	answer(t, m.peer, q, []mamRes{res("r1", 1), res("r2", 2)}, true)
-	if got := bodies(t, m.ch, 4); got != "r3 r4 r1 r2" {
-		t.Fatalf("bodies %q, want the newest page first", got)
+	wantNext(t, q, "r2", start, "20")
+	answer(t, m.peer, q, []mamRes{res("r3", 3), res("r4", 4)}, true)
+	if got := bodies(t, m.ch, 4); got != "r1 r2 r3 r4" {
+		t.Fatalf("bodies %q, want the oldest page first", got)
 	}
 	waitDone(t, done)
 	wantRec(t, m.c, mamRec{Top: "r4", TopTime: minute(4)})
@@ -501,7 +512,7 @@ func TestMAM_ProbeEmptyArchive(t *testing.T) {
 
 	done = runCatchup(m.c, true)
 	q := readMAM(t, m.d)
-	wantPage(t, q, "", "", "20")
+	wantNext(t, q, "", "", "20")
 	answer(t, m.peer, q, []mamRes{res("r1", 1)}, true)
 	if got := bodies(t, m.ch, 1); got != "r1" {
 		t.Fatalf("bodies %q, want r1", got)
@@ -510,15 +521,16 @@ func TestMAM_ProbeEmptyArchive(t *testing.T) {
 	wantRec(t, m.c, mamRec{Top: "r1", TopTime: minute(1)})
 }
 
-func TestMAM_StopsAtStoredID(t *testing.T) {
+func TestMAM_StartsAfterStoredID(t *testing.T) {
 	t.Parallel()
 	m := newMAMTest(t, nil)
 	setRec(t, m.c, mamRec{Top: "r2", TopTime: minute(2)})
 	done := runCatchup(m.c, false)
 	q := readMAM(t, m.d)
-	answer(t, m.peer, q, []mamRes{res("r1", 1), res("r2", 2), res("r3", 3), res("r4", 4)}, false)
+	wantNext(t, q, "r2", stamp(-3), "20")
+	answer(t, m.peer, q, []mamRes{res("r3", 3), res("r4", 4)}, true)
 	if got := bodies(t, m.ch, 2); got != "r3 r4" {
-		t.Fatalf("bodies %q, want the results after r2", got)
+		t.Fatalf("bodies %q, want r3 r4", got)
 	}
 	waitDone(t, done)
 	noMsg(t, m.ch)
@@ -554,67 +566,15 @@ func TestMAM_NextPageAfterDelivery(t *testing.T) {
 	}
 	close(release)
 	q = readMAM(t, m.d)
-	wantPage(t, q, "r5", minute(-5).Format(time.RFC3339), "20")
+	wantNext(t, q, "r5", minute(-5).Format(time.RFC3339), "20")
 
-	wantRec(t, m.c, mamRec{Top: "r5", TopTime: minute(5), GapHigh: "r5", GapLow: "r0", GapTime: minute(0)})
-	answer(t, m.peer, q, []mamRes{res("r4", 4)}, true)
-	if got := bodies(t, m.ch, 2); got != "r5 r4" {
-		t.Fatalf("bodies %q, want r5 r4", got)
-	}
-	waitDone(t, done)
 	wantRec(t, m.c, mamRec{Top: "r5", TopTime: minute(5)})
-}
-
-func TestMAM_CutCatchUpKeepsGap(t *testing.T) {
-	t.Parallel()
-	m := newMAMTest(t, nil)
-	setRec(t, m.c, mamRec{Top: "r0", TopTime: minute(0)})
-	done := runCatchup(m.c, true)
-	q := readMAM(t, m.d)
-	answer(t, m.peer, q, []mamRes{res("r8", 8), res("r9", 9)}, false)
-	q = readMAM(t, m.d)
-	writePeer(t, m.peer, errIQ(q, "wait", "internal-server-error"))
-	waitDone(t, done)
-	wantLog(t, m.log, "event=mam_catchup_failed")
-	wantRec(t, m.c, mamRec{Top: "r9", TopTime: minute(9), GapHigh: "r8", GapLow: "r0", GapTime: minute(0)})
-	if got := bodies(t, m.ch, 2); got != "r8 r9" {
-		t.Fatalf("bodies %q, want r8 r9", got)
-	}
-
-	done = runCatchup(m.c, true)
-	q = readMAM(t, m.d)
-	wantPage(t, q, "", minute(4).Format(time.RFC3339), "20")
-	answer(t, m.peer, q, []mamRes{res("r9", 9), res("r10", 10)}, false)
-	q = readMAM(t, m.d)
-	wantPage(t, q, "r8", minute(-5).Format(time.RFC3339), "20")
-	answer(t, m.peer, q, []mamRes{res("r6", 6), res("r7", 7)}, false)
-	q = readMAM(t, m.d)
-	wantPage(t, q, "r6", minute(-5).Format(time.RFC3339), "20")
-	answer(t, m.peer, q, []mamRes{res("r0", 0), res("r5", 5)}, false)
-	if got := bodies(t, m.ch, 4); got != "r10 r6 r7 r5" {
-		t.Fatalf("bodies %q, want r10 r6 r7 r5", got)
+	answer(t, m.peer, q, []mamRes{res("r6", 6)}, true)
+	if got := bodies(t, m.ch, 2); got != "r5 r6" {
+		t.Fatalf("bodies %q, want r5 r6", got)
 	}
 	waitDone(t, done)
-	wantRec(t, m.c, mamRec{Top: "r10", TopTime: minute(10)})
-}
-
-func TestMAM_GapGoneOnItemNotFound(t *testing.T) {
-	t.Parallel()
-	m := newMAMTest(t, nil)
-	setRec(t, m.c, mamRec{Top: "r9", TopTime: minute(9), GapHigh: "r5", GapLow: "r1", GapTime: minute(1)})
-	done := runCatchup(m.c, true)
-	q := readMAM(t, m.d)
-	answer(t, m.peer, q, []mamRes{res("r9", 9)}, true)
-	q = readMAM(t, m.d)
-	wantPage(t, q, "r5", minute(-4).Format(time.RFC3339), "20")
-	writePeer(t, m.peer, errIQ(q, "cancel", "item-not-found"))
-	waitDone(t, done)
-	wantLog(t, m.log, "event=mam_gap_gone")
-	wantRec(t, m.c, mamRec{Top: "r9", TopTime: minute(9)})
-
-	if e := nextEvent[CatchUpEnded](t, m.ch); !e.Complete || e.Err != nil {
-		t.Fatalf("got %+v, want Complete true Err nil", e)
-	}
+	wantRec(t, m.c, mamRec{Top: "r6", TopTime: minute(6)})
 }
 
 func TestMAM_StuckPageStops(t *testing.T) {
@@ -626,17 +586,141 @@ func TestMAM_StuckPageStops(t *testing.T) {
 	answer(t, m.peer, q, []mamRes{res("r5", 5)}, false)
 	q = readMAM(t, m.d)
 
-	writePeer(t, m.peer, finIQ(q, `complete="false"`, "r5", "r5"))
-	if got := bodies(t, m.ch, 1); got != "r5" {
-		t.Fatalf("bodies %q, want r5", got)
+	writePeer(t, m.peer, resultMsg(q.To, q.QueryID, res("r6", 6)), finIQ(q, `complete="false"`, "r5", "r5"))
+	if got := bodies(t, m.ch, 2); got != "r5 r6" {
+		t.Fatalf("bodies %q, want r5 r6", got)
 	}
 	waitDone(t, done)
 	wantLog(t, m.log, "event=mam_catchup_stopped reason=stuck")
-	wantRec(t, m.c, mamRec{Top: "r5", TopTime: minute(5), GapHigh: "r5", GapLow: "r0"})
+	wantRec(t, m.c, mamRec{Top: "r5", TopTime: minute(5)})
 
 	e := nextEvent[CatchUpEnded](t, m.ch)
 	if e.Complete || !errors.Is(e.Err, errMAMStop) {
 		t.Fatalf("got %+v, want Complete false Err errMAMStop", e)
+	}
+}
+
+func TestMAM_EmptyPageStops(t *testing.T) {
+	t.Parallel()
+	m := newMAMTest(t, nil)
+	setRec(t, m.c, mamRec{Top: "r0"})
+	done := runCatchup(m.c, true)
+	q := readMAM(t, m.d)
+	writePeer(t, m.peer, finIQ(q, `complete="false"`, "A", "A"))
+	waitDone(t, done)
+	wantLog(t, m.log, "event=mam_catchup_stopped reason=empty")
+	wantRec(t, m.c, mamRec{Top: "r0"})
+	e := nextEvent[CatchUpEnded](t, m.ch)
+	if e.Complete || !errors.Is(e.Err, errMAMStop) {
+		t.Fatalf("got %+v, want Complete false Err errMAMStop", e)
+	}
+}
+
+func TestMAM_CutCatchUpResumesAtTop(t *testing.T) {
+	t.Parallel()
+	m := newMAMTest(t, nil)
+	setRec(t, m.c, mamRec{Top: "r0", TopTime: minute(0)})
+	done := runCatchup(m.c, true)
+	q := readMAM(t, m.d)
+	answer(t, m.peer, q, []mamRes{res("r1", 1), res("r2", 2)}, false)
+	q = readMAM(t, m.d)
+	writePeer(t, m.peer, errIQ(q, "wait", "internal-server-error"))
+	if got := bodies(t, m.ch, 2); got != "r1 r2" {
+		t.Fatalf("bodies %q, want r1 r2", got)
+	}
+	waitDone(t, done)
+	wantLog(t, m.log, "event=mam_catchup_failed")
+	wantRec(t, m.c, mamRec{Top: "r2", TopTime: minute(2)})
+	if e := nextEvent[CatchUpEnded](t, m.ch); e.Complete {
+		t.Fatalf("got %+v, want Complete false", e)
+	}
+
+	done = runCatchup(m.c, true)
+	q = readMAM(t, m.d)
+	wantNext(t, q, "r2", stamp(-3), "20")
+	answer(t, m.peer, q, []mamRes{res("r3", 3)}, true)
+	if got := bodies(t, m.ch, 1); got != "r3" {
+		t.Fatalf("bodies %q, want r3", got)
+	}
+	waitDone(t, done)
+	wantRec(t, m.c, mamRec{Top: "r3", TopTime: minute(3)})
+	if e := nextEvent[CatchUpEnded](t, m.ch); !e.Complete {
+		t.Fatalf("got %+v, want Complete true", e)
+	}
+}
+
+func TestMAM_OldGapRestartsAtGapLow(t *testing.T) {
+	t.Parallel()
+	m := newMAMTest(t, nil)
+	setRec(t, m.c, mamRec{Top: "r9", TopTime: minute(9), GapHigh: "r5", GapLow: "r1", GapTime: minute(1)})
+	done := runCatchup(m.c, true)
+	q := readMAM(t, m.d)
+	wantNext(t, q, "r1", stamp(-4), "20")
+	wantLog(t, m.log, "event=mam_old_gap")
+	answer(t, m.peer, q, []mamRes{res("r2", 2), res("r3", 3)}, false)
+	q = readMAM(t, m.d)
+	wantNext(t, q, "r3", stamp(-4), "20")
+	wantRec(t, m.c, mamRec{Top: "r3", TopTime: minute(3)})
+	answer(t, m.peer, q, []mamRes{res("r4", 4), res("r5", 5), res("r6", 6), res("r7", 7), res("r8", 8), res("r9", 9), res("r10", 10)}, true)
+	if got := bodies(t, m.ch, 9); got != "r2 r3 r4 r5 r6 r7 r8 r9 r10" {
+		t.Fatalf("bodies %q, want r2..r10 in order", got)
+	}
+	waitDone(t, done)
+	wantRec(t, m.c, mamRec{Top: "r10", TopTime: minute(10)})
+	if e := nextEvent[CatchUpEnded](t, m.ch); !e.Complete {
+		t.Fatalf("got %+v, want Complete true", e)
+	}
+}
+
+func TestMAM_TopGoneRestartsByTime(t *testing.T) {
+	t.Parallel()
+	m := newMAMTest(t, nil)
+	setRec(t, m.c, mamRec{Top: "r5", TopTime: minute(5)})
+	done := runCatchup(m.c, true)
+	q := readMAM(t, m.d)
+	wantNext(t, q, "r5", stamp(0), "20")
+	writePeer(t, m.peer, errIQ(q, "cancel", "item-not-found"))
+	q = readMAM(t, m.d)
+	wantNext(t, q, "", stamp(0), "20")
+	answer(t, m.peer, q, []mamRes{res("r6", 6), res("r7", 7)}, true)
+	if got := bodies(t, m.ch, 2); got != "r6 r7" {
+		t.Fatalf("bodies %q, want r6 r7", got)
+	}
+	waitDone(t, done)
+	wantLog(t, m.log, "event=mam_top_gone")
+	wantRec(t, m.c, mamRec{Top: "r7", TopTime: minute(7)})
+	if e := nextEvent[CatchUpEnded](t, m.ch); !e.Complete || e.Err != nil {
+		t.Fatalf("got %+v, want Complete true Err nil", e)
+	}
+}
+
+func TestMAM_EmptyPageClearsOldGap(t *testing.T) {
+	t.Parallel()
+	m := newMAMTest(t, nil)
+	setRec(t, m.c, mamRec{Top: "r9", TopTime: minute(9), GapHigh: "r5", GapLow: "r1", GapTime: minute(1)})
+	done := runCatchup(m.c, true)
+	q := readMAM(t, m.d)
+	answer(t, m.peer, q, nil, true)
+	waitDone(t, done)
+	wantRec(t, m.c, mamRec{Top: "r9", TopTime: minute(9)})
+	if e := nextEvent[CatchUpEnded](t, m.ch); !e.Complete {
+		t.Fatalf("got %+v, want Complete true", e)
+	}
+}
+
+func TestMAM_NoStampKeepsStartTime(t *testing.T) {
+	t.Parallel()
+	m := newMAMTest(t, nil)
+	setRec(t, m.c, mamRec{Top: "r9", TopTime: minute(9), GapHigh: "r5", GapLow: "r1", GapTime: minute(1)})
+	done := runCatchup(m.c, true)
+	q := readMAM(t, m.d)
+	answer(t, m.peer, q, []mamRes{res("r2", 2), {"r3", "", plainMsg("bob@example.net/a", "m-r3", "", "r3")}}, false)
+	q = readMAM(t, m.d)
+	writePeer(t, m.peer, errIQ(q, "wait", "internal-server-error"))
+	waitDone(t, done)
+	got := getRec(t, m.c)
+	if got.TopTime.After(minute(3)) {
+		t.Fatalf("TopTime %v newer than Top r3: next start %v skips r4..r8 older than it", got.TopTime, got.TopTime.Add(-mamStartSlack))
 	}
 }
 
@@ -730,10 +814,10 @@ func TestMAM_BlockedListenerOtherKey(t *testing.T) {
 	q := readMAM(t, m.d)
 	answer(t, m.peer, q, []mamRes{res("r5", 5)}, false)
 	q = readMAM(t, m.d)
-	wantPage(t, q, "r5", minute(-5).Format(time.RFC3339), "20")
-	answer(t, m.peer, q, []mamRes{res("r4", 4)}, true)
-	if got := bodies(t, m.ch, 2); got != "r5 r4" {
-		t.Fatalf("bodies %q, want r5 r4", got)
+	wantNext(t, q, "r5", minute(-5).Format(time.RFC3339), "20")
+	answer(t, m.peer, q, []mamRes{res("r6", 6)}, true)
+	if got := bodies(t, m.ch, 2); got != "r5 r6" {
+		t.Fatalf("bodies %q, want r5 r6", got)
 	}
 	waitDone(t, done)
 	writePeer(t, m.peer, liveMsg("bob@example.net", "hi", "s1"))
