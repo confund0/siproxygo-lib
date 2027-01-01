@@ -1323,3 +1323,39 @@ func TestXEP0425_4_TombstoneNoEvent(t *testing.T) {
 		t.Fatalf("bodies %q, want r3", got)
 	}
 }
+
+func TestSec_RoomMAM_CarbonSpoofIgnored(t *testing.T) {
+	t.Parallel()
+	cases := map[string]string{
+		"received": `<message type="groupchat" from="mallory@evil.example/x" to="alice@example.net/phone" id="z1">` +
+			`<received xmlns="urn:xmpp:carbons:2"><forwarded xmlns="urn:xmpp:forward:0">` +
+			`<message xmlns="jabber:client" from="` + testRoom + `/bob" type="groupchat"/></forwarded></received>` +
+			roomSID("BOGUS") + `</message>`,
+		"sent": `<message type="groupchat" from="mallory@evil.example/x" to="alice@example.net/phone" id="z1">` +
+			`<sent xmlns="urn:xmpp:carbons:2"><forwarded xmlns="urn:xmpp:forward:0">` +
+			`<message xmlns="jabber:client" to="` + testRoom + `" type="groupchat"/></forwarded></sent>` +
+			roomSID("BOGUS") + `</message>`,
+	}
+	for name, spoof := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			m := newMAMTest(t, nil)
+			roomDone(t, m)
+			writePeer(t, m.peer, spoof, roomMsg("bob", "m-sync", `<body>sync</body>`))
+			nextMsgs(t, m.ch, 1)
+			m.c.mu.Lock()
+			m.c.roomsMu.Lock()
+			lv := m.c.rooms[testRoom].live
+			run, next := lv.run, lv.next
+			m.c.roomsMu.Unlock()
+			m.c.mu.Unlock()
+			if run || next != "" {
+				t.Fatalf("live mark run=%v next=%q, want false and none: the spoof moved the cursor", run, next)
+			}
+			wantRoomRec(t, m.c, testRoom, mamRec{Top: "r0", TopTime: rmin(0)})
+			writePeer(t, m.peer, liveRoomMsg("s2", "s2"))
+			nextMsgs(t, m.ch, 1)
+			waitFor(t, "room live cursor", func() bool { r, _ := roomRec(t, m.c, testRoom); return r.Top == "s2" })
+		})
+	}
+}

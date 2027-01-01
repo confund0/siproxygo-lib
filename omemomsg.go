@@ -673,6 +673,10 @@ func attrID(start xml.StartElement) string {
 	return ""
 }
 
+const omemoMaxUnlistedBares = 1024
+
+const omemoMaxReplied = 8
+
 func (c *Client) afterReceive(sender string, res omemoResult, err error) {
 	if res.Device == 0 {
 		return
@@ -690,6 +694,10 @@ func (c *Client) afterReceive(sender string, res omemoResult, err error) {
 		i, ok := findDevice(devs, res.Device)
 		refresh = lerr == nil && !(ok && slices.ContainsFunc(devs[i].Versions, func(e omemoEntry) bool { return e.V == res.Version && e.Active }))
 	}
+	var allowed bool
+	if refresh || err == nil {
+		allowed = sender == m.bare || c.presenceAllowed(sender) || c.roomPeer(sender)
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.sess == nil {
@@ -701,46 +709,77 @@ func (c *Client) afterReceive(sender string, res omemoResult, err error) {
 		return
 	}
 
-	if ua := (omemoAddr{bare: sender, id: res.Device}); refresh && !c.omemoUnlisted[ua] {
-		c.omemoUnlisted[ua] = true
-		c.log.Debug("omemo device not listed", "event", "omemo_device_unlisted", "jk", m.st.logJK(sender), "device_id", res.Device, "version", res.Version)
-		decrypted := err == nil
-		f := c.devicesFetch(sender)
-		c.goSess("omemo device list refresh", func(ctx context.Context) {
-			select {
-			case <-f.done:
-			case <-ctx.Done():
-				return
-			}
-			if f.err != nil {
-				c.log.Debug("omemo device list refresh failed", "event", "omemo_device_list_failed", "jk", m.st.logJK(sender), "err", f.err)
-				return
-			}
-			if !decrypted {
-				return
-			}
+	if refresh {
+		switch {
+		case !allowed:
+			c.log.Debug("omemo device list refresh skipped", "event", "omemo_refresh_skipped", "jk", m.st.logJK(sender), "device_id", res.Device, "reason", "stranger")
+		case c.omemoUnlisted[sender]:
+			c.log.Debug("omemo device list refresh skipped", "event", "omemo_refresh_skipped", "jk", m.st.logJK(sender), "device_id", res.Device, "reason", "done")
+		case len(c.omemoUnlisted) >= omemoMaxUnlistedBares:
+			c.log.Debug("omemo device list refresh skipped", "event", "omemo_refresh_skipped", "jk", m.st.logJK(sender), "device_id", res.Device, "reason", "cap")
+		default:
+			c.omemoUnlisted[sender] = true
+			c.log.Debug("omemo device not listed", "event", "omemo_device_unlisted", "jk", m.st.logJK(sender), "device_id", res.Device, "version", res.Version)
+			decrypted := err == nil
+			f := c.devicesFetch(sender)
+			c.goSess("omemo device list refresh", func(ctx context.Context) {
+				select {
+				case <-f.done:
+				case <-ctx.Done():
+					return
+				}
+				if f.err != nil {
+					c.log.Debug("omemo device list refresh failed", "event", "omemo_device_list_failed", "jk", m.st.logJK(sender), "err", f.err)
+					return
+				}
+				if !decrypted {
+					return
+				}
 
-			defer m.lockBares(sender)()
-			if err := m.st.setLearned(sender, res.Device, res.Version, res.IK); err != nil {
-				c.log.Debug("omemo version not learned", "event", "omemo_version_learn_skipped", "jk", m.st.logJK(sender), "device_id", res.Device, "version", res.Version, "reason", "store", "err", err)
-			}
-		})
+				defer m.lockBares(sender)()
+				if err := m.st.setLearned(sender, res.Device, res.Version, res.IK); err != nil {
+					c.log.Debug("omemo version not learned", "event", "omemo_version_learn_skipped", "jk", m.st.logJK(sender), "device_id", res.Device, "version", res.Version, "reason", "store", "err", err)
+				}
+			})
+		}
 	}
 	if err != nil {
 		return
 	}
 	var reason string
 	switch {
-	case res.NewSession || res.KEX && !c.omemoReplied[a]:
+	case res.NewSession || res.KEX && !c.replied(a):
 		reason = "kex"
-		c.omemoReplied[a] = true
 	case res.Heartbeat:
 		reason = "heartbeat"
 	default:
 		return
 	}
+	if !allowed {
+		c.log.Debug("omemo empty message skipped", "event", "omemo_empty_skipped", "jk", m.st.logJK(sender), "device_id", res.Device, "reason", "stranger")
+		return
+	}
+	if reason == "kex" {
+		c.noteReplied(a)
+	}
 	sess := c.sess
 	c.goSess("omemo empty message", func(ctx context.Context) { c.sendEmpty(ctx, sess, a, reason) })
+}
+
+func (c *Client) replied(a omemoAddr) bool {
+	return slices.Contains(c.omemoReplied[a.bare], a)
+}
+
+func (c *Client) noteReplied(a omemoAddr) {
+	list := c.omemoReplied[a.bare]
+	if slices.Contains(list, a) {
+		return
+	}
+	list = append(list, a)
+	if len(list) > omemoMaxReplied {
+		list = list[len(list)-omemoMaxReplied:]
+	}
+	c.omemoReplied[a.bare] = list
 }
 
 func (c *Client) sendEmpty(ctx context.Context, sess *xmpp.Session, a omemoAddr, reason string) error {

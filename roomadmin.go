@@ -75,7 +75,8 @@ func formValue(typ form.FieldType, vals []string) (any, error) {
 		case "", "0", "false":
 			return false, nil
 		default:
-			return nil, fmt.Errorf("bad boolean %q", v)
+
+			return nil, errors.New("bad boolean value")
 		}
 	case form.TypeJID:
 		if len(vals) == 0 || vals[0] == "" {

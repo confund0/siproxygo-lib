@@ -36,6 +36,15 @@ func answerCheck(t *testing.T, peer net.Conn, d *xml.Decoder, room, info string)
 	replyIQ(t, peer, q, "result", info)
 }
 
+func inviteClient(t *testing.T) (*Client, net.Conn, *xml.Decoder, chan Event, *lockedBuf) {
+	t.Helper()
+	c, peer, d, ch, log := roomClient(t)
+	c.mu.Lock()
+	c.contacts["bob@example.net"] = "both"
+	c.mu.Unlock()
+	return c, peer, d, ch, log
+}
+
 func noInvite(t *testing.T, ch <-chan Event) {
 	t.Helper()
 	timer := time.NewTimer(50 * time.Millisecond)
@@ -54,7 +63,7 @@ func noInvite(t *testing.T, ch <-chan Event) {
 
 func TestXEP0249_2_DirectInviteBadJIDDropped(t *testing.T) {
 	t.Parallel()
-	_, peer, _, ch, log := roomClient(t)
+	_, peer, _, ch, log := inviteClient(t)
 	for _, attrs := range []string{``, `jid="room@conference.example.net/nick"`, `jid="conference.example.net"`, `jid="@@"`} {
 		writeRaw(t, peer, directInvite(attrs))
 	}
@@ -64,7 +73,7 @@ func TestXEP0249_2_DirectInviteBadJIDDropped(t *testing.T) {
 
 func TestXEP0249_2_DirectInviteFields(t *testing.T) {
 	t.Parallel()
-	_, peer, d, ch, _ := roomClient(t)
+	_, peer, d, ch, _ := inviteClient(t)
 	writeRaw(t, peer, directInvite(`jid="`+testRoom+`" password="pw" reason="come" continue="true" thread="t1"`))
 	answerCheck(t, peer, d, testRoom, roomInfo("http://jabber.org/protocol/muc"))
 	want := RoomInvite{Room: testRoom, From: "bob@example.net/pc", Reason: "come", Password: "pw", Thread: "t1", Continue: true, Direct: true}
@@ -76,7 +85,7 @@ func TestXEP0249_2_DirectInviteFields(t *testing.T) {
 
 func TestXEP0249_2_ContinueBoolean(t *testing.T) {
 	t.Parallel()
-	_, peer, d, ch, _ := roomClient(t)
+	_, peer, d, ch, _ := inviteClient(t)
 	for i, tc := range []struct {
 		v    string
 		want bool
@@ -101,19 +110,18 @@ func TestXEP0249_3_FeatureAdvertised(t *testing.T) {
 
 func TestXEP0249_4_OneInvitePerRoom(t *testing.T) {
 	t.Parallel()
-	c, peer, d, ch, log := roomClient(t)
+	c, peer, d, ch, log := inviteClient(t)
 
 	invite := func(n int) {
 		t.Helper()
 		id := func(s, id string) string { return strings.Replace(s, `id="`, `id="`+strconv.Itoa(n)+id, 1) }
+
 		writeRaw(t, peer, id(mediatedInvite(testRoom, "", `<invite from="bob@example.net/pc"/>`), "m"))
-		q := readIQ(t, d, "disco#info")
+		if got := nextEvent[RoomInvite](t, ch); got.Room != testRoom || got.Direct || !got.Unchecked {
+			t.Fatalf("got %+v, want the mediated invite, unchecked", got)
+		}
 		writeRaw(t, peer, id(directInvite(`jid="`+testRoom+`"`), "a"))
 		waitLog(t, log, "reason=repeat", n+1)
-		replyIQ(t, peer, q, "result", roomInfo("http://jabber.org/protocol/muc"))
-		if got := nextEvent[RoomInvite](t, ch); got.Room != testRoom || got.Direct {
-			t.Fatalf("got %+v, want the mediated invite", got)
-		}
 		writeRaw(t, peer, id(directInvite(`jid="`+testRoom+`"`), "b"))
 		waitLog(t, log, "reason=repeat", n+2)
 		noEvent(t, ch)
@@ -137,7 +145,7 @@ func TestXEP0249_4_OneInvitePerRoom(t *testing.T) {
 
 func TestXEP0249_4_DismissInvite(t *testing.T) {
 	t.Parallel()
-	c, peer, d, ch, log := roomClient(t)
+	c, peer, d, ch, log := inviteClient(t)
 	if err := c.DismissInvite(testRoom); err != nil {
 		t.Fatalf("nothing pending: %v, want nil", err)
 	}
@@ -158,7 +166,7 @@ func TestXEP0249_4_DismissInvite(t *testing.T) {
 
 func TestXEP0249_4_DismissDuringCheck(t *testing.T) {
 	t.Parallel()
-	c, peer, d, ch, log := roomClient(t)
+	c, peer, d, ch, log := inviteClient(t)
 	room := "stale@conference.example.net"
 	writeRaw(t, peer, directInvite(`jid="`+room+`"`))
 	q := readIQ(t, d, "disco#info")
@@ -172,7 +180,7 @@ func TestXEP0249_4_DismissDuringCheck(t *testing.T) {
 
 func TestXEP0249_4_InviteToJoinedRoomDiscarded(t *testing.T) {
 	t.Parallel()
-	c, peer, d, ch, log := roomClient(t)
+	c, peer, d, ch, log := inviteClient(t)
 	startRoomPinger(c, time.Hour, 5*time.Second)
 	joinRoom(t, c, peer, d, ch)
 	writeRaw(t, peer, directInvite(`jid="`+testRoom+`"`))
@@ -185,7 +193,7 @@ func TestXEP0249_4_InviteToJoinedRoomDiscarded(t *testing.T) {
 
 func TestXEP0249_DirectInviteFromRoomDropped(t *testing.T) {
 	t.Parallel()
-	c, peer, d, ch, log := roomClient(t)
+	c, peer, d, ch, log := inviteClient(t)
 	joinRoom(t, c, peer, d, ch)
 	writeRaw(t, peer, `<message xmlns="jabber:client" from="`+testRoom+`/bob" to="alice@example.net/phone" id="d1">`+
 		`<x xmlns="jabber:x:conference" jid="other@conference.example.net"/></message>`)
@@ -198,10 +206,10 @@ func TestXEP0249_DirectInviteFromRoomDropped(t *testing.T) {
 
 func TestXEP0045_7_8_2_MediatedInviteReceived(t *testing.T) {
 	t.Parallel()
-	_, peer, d, ch, _ := roomClient(t)
+	_, peer, _, ch, _ := inviteClient(t)
 	writeRaw(t, peer, mediatedInvite(testRoom, "normal", `<invite from="bob@example.net/pc"><reason>hi</reason><continue thread="t1"/></invite><password>pw</password>`))
-	answerCheck(t, peer, d, testRoom, roomInfo("http://jabber.org/protocol/muc"))
-	want := RoomInvite{Room: testRoom, From: "bob@example.net/pc", Reason: "hi", Password: "pw", Thread: "t1", Continue: true}
+
+	want := RoomInvite{Room: testRoom, From: "bob@example.net/pc", Reason: "hi", Password: "pw", Thread: "t1", Continue: true, Unchecked: true}
 	if got := waitEvent(t, ch); !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %+v, want %+v", got, want)
 	}
@@ -215,7 +223,7 @@ func TestXEP0045_7_8_2_MediatedInviteReceived(t *testing.T) {
 
 func TestXEP0045_7_8_2_InviteToRoom(t *testing.T) {
 	t.Parallel()
-	c, peer, d, ch, _ := roomClient(t)
+	c, peer, d, ch, _ := inviteClient(t)
 	if err := c.InviteToRoom(context.Background(), testRoom, "bob@example.net/pc", "hi"); !errors.Is(err, ErrNotJoined) {
 		t.Fatalf("not joined: %v, want ErrNotJoined", err)
 	}
@@ -239,7 +247,7 @@ func TestXEP0045_7_8_2_InviteToRoom(t *testing.T) {
 
 func TestXEP0045_7_8_2_DeclineInvite(t *testing.T) {
 	t.Parallel()
-	c, _, d, _, _ := roomClient(t)
+	c, _, d, _, _ := inviteClient(t)
 	decline := func(inviter, reason string) peerEl {
 		t.Helper()
 		res := async(func() (struct{}, error) {
@@ -266,7 +274,7 @@ func TestXEP0045_7_8_2_DeclineInvite(t *testing.T) {
 
 func TestXEP0045_7_8_2_DeclineReceived(t *testing.T) {
 	t.Parallel()
-	c, peer, d, ch, _ := roomClient(t)
+	c, peer, d, ch, _ := inviteClient(t)
 	joinRoom(t, c, peer, d, ch)
 	feed(t, c, mediatedInvite(testRoom, "", `<decline from="bob@example.net/pc"><reason>no</reason></decline>`))
 	want := RoomDeclined{Room: testRoom, From: "bob@example.net/pc", Reason: "no"}
@@ -286,7 +294,7 @@ func TestXEP0045_7_8_2_DeclineFromOtherRoomDropped(t *testing.T) {
 
 func TestXEP0249_2_DirectInviteWithEmptyMUCUser(t *testing.T) {
 	t.Parallel()
-	_, peer, d, ch, _ := roomClient(t)
+	_, peer, d, ch, _ := inviteClient(t)
 
 	writeRaw(t, peer, `<message xmlns="jabber:client" from="bob@example.net" to="alice@example.net/phone" id="d1">`+
 		`<x xmlns="http://jabber.org/protocol/muc#user"/><x xmlns="jabber:x:conference" jid="`+testRoom+`"/></message>`)
@@ -298,7 +306,7 @@ func TestXEP0249_2_DirectInviteWithEmptyMUCUser(t *testing.T) {
 
 func TestXEP0249_2_DirectInviteSend(t *testing.T) {
 	t.Parallel()
-	c, _, d, _, _ := roomClient(t)
+	c, _, d, _, _ := inviteClient(t)
 	res := async(func() (struct{}, error) {
 		return struct{}{}, c.DirectInvite(context.Background(), testRoom, "bob@example.net", "pw", "hi")
 	})
@@ -330,7 +338,7 @@ func TestXEP0249_2_DirectInviteSend(t *testing.T) {
 
 func TestXEP0334_4_3_NoCopyOnlyFullJID(t *testing.T) {
 	t.Parallel()
-	c, _, d, _, _ := roomClient(t)
+	c, _, d, _, _ := inviteClient(t)
 	res := async(func() (struct{}, error) {
 		return struct{}{}, c.DirectInvite(context.Background(), testRoom, "bob@example.net/pc", "pw", "hi")
 	})
@@ -358,7 +366,7 @@ func TestXEP0334_4_3_NoCopyOnlyFullJID(t *testing.T) {
 
 func TestXEP0249_2_DirectInviteBadArgs(t *testing.T) {
 	t.Parallel()
-	c, _, _, _, _ := roomClient(t)
+	c, _, _, _, _ := inviteClient(t)
 	ctx := context.Background()
 	if err := c.DirectInvite(ctx, "room@conference.example.net/nick", "bob@example.net", "", ""); !errors.Is(err, ErrInvalidArgument) {
 		t.Errorf("room with a resourcepart: err = %v, want ErrInvalidArgument", err)
@@ -378,7 +386,7 @@ func TestXEP0249_2_DirectInviteBadArgs(t *testing.T) {
 
 func TestXEP0249_InviteNotRoomDropped(t *testing.T) {
 	t.Parallel()
-	_, peer, d, ch, log := roomClient(t)
+	_, peer, d, ch, log := inviteClient(t)
 	room := "carol@example.net"
 	writeRaw(t, peer, directInvite(`jid="`+room+`"`))
 	answerCheck(t, peer, d, room, `<query xmlns="http://jabber.org/protocol/disco#info">`+
@@ -400,7 +408,7 @@ func TestXEP0249_InviteNotRoomDropped(t *testing.T) {
 
 func TestXEP0249_InviteCheckFailedDropped(t *testing.T) {
 	t.Parallel()
-	c, peer, d, ch, log := roomClient(t)
+	c, peer, d, ch, log := inviteClient(t)
 	room := "nosuch@conference.example.net"
 	writeRaw(t, peer, directInvite(`jid="`+room+`"`))
 	q := readIQ(t, d, "disco#info")
@@ -420,7 +428,7 @@ func TestXEP0249_InviteCheckFailedDropped(t *testing.T) {
 
 func TestXEP0249_InviteCheckStale(t *testing.T) {
 	t.Parallel()
-	c, peer, d, ch, log := roomClient(t)
+	c, peer, d, ch, log := inviteClient(t)
 	room := "stale@conference.example.net"
 	writeRaw(t, peer, directInvite(`jid="`+room+`"`))
 	q := readIQ(t, d, "disco#info")
@@ -438,7 +446,7 @@ func TestXEP0249_InviteCheckStale(t *testing.T) {
 
 func TestXEP0045_7_8_2_MediatedInviteNoLocalpartDropped(t *testing.T) {
 	t.Parallel()
-	_, peer, _, ch, log := roomClient(t)
+	_, peer, _, ch, log := inviteClient(t)
 	writeRaw(t, peer, mediatedInvite("conference.example.net", "", `<invite from="bob@example.net/pc"/>`))
 	waitLog(t, log, "reason=bad_jid", 1)
 	noInvite(t, ch)
@@ -446,7 +454,7 @@ func TestXEP0045_7_8_2_MediatedInviteNoLocalpartDropped(t *testing.T) {
 
 func TestXEP0249_InviteNoSessionDeferred(t *testing.T) {
 	t.Parallel()
-	c, peer, d, ch, log := roomClient(t)
+	c, peer, d, ch, log := inviteClient(t)
 	c.mu.Lock()
 	sess := c.sess
 	c.sess = nil
@@ -472,7 +480,7 @@ func TestXEP0249_InviteCheckAfterResume(t *testing.T) {
 	for _, resumed := range []bool{true, false} {
 		t.Run(strconv.FormatBool(resumed), func(t *testing.T) {
 			t.Parallel()
-			c, peer, d, ch, log := roomClient(t)
+			c, peer, d, ch, log := inviteClient(t)
 			writeRaw(t, peer, directInvite(`jid="`+testRoom+`"`))
 			q1 := readIQ(t, d, "disco#info")
 
@@ -493,5 +501,182 @@ func TestXEP0249_InviteCheckAfterResume(t *testing.T) {
 			replyIQ(t, peer, q1, "result", roomInfo("http://jabber.org/protocol/muc"))
 			noInvite(t, ch)
 		})
+	}
+}
+
+func floodInvite(n int, room string) string {
+	return strings.Replace(directInvite(`jid="`+room+`"`), `id="d1"`, `id="d`+strconv.Itoa(n)+`"`, 1)
+}
+
+func floodRoom(n int) string {
+	return "flood" + strconv.Itoa(n) + "@conference.example.net"
+}
+
+func TestSec_Invite_CapDropsWhenAllPending(t *testing.T) {
+	t.Parallel()
+	c, peer, d, _, log := inviteClient(t)
+	for i := 0; i < inviteMax; i++ {
+		writeRaw(t, peer, floodInvite(i, floodRoom(i)))
+		readIQ(t, d, "disco#info")
+	}
+	room50 := floodRoom(inviteMax)
+	writeRaw(t, peer, floodInvite(inviteMax, room50))
+	waitLog(t, log, "reason=full", 1)
+
+	c.roomsMu.Lock()
+	n := len(c.invited)
+	_, has50 := c.invited[room50]
+	c.roomsMu.Unlock()
+	if n != inviteMax {
+		t.Fatalf("len(c.invited) = %d, want %d", n, inviteMax)
+	}
+	if has50 {
+		t.Fatalf("c.invited has an entry for the dropped room %s", room50)
+	}
+}
+
+func TestSec_Invite_CapEvictsOldestDone(t *testing.T) {
+	t.Parallel()
+	_, peer, d, ch, log := inviteClient(t)
+	for i := 0; i < inviteMax; i++ {
+		room := floodRoom(i)
+		writeRaw(t, peer, floodInvite(i, room))
+		answerCheck(t, peer, d, room, roomInfo("http://jabber.org/protocol/muc"))
+		nextEvent[RoomInvite](t, ch)
+	}
+	room50 := floodRoom(inviteMax)
+	writeRaw(t, peer, floodInvite(inviteMax, room50))
+	waitLog(t, log, "event=invite_evicted room="+floodRoom(0), 1)
+	answerCheck(t, peer, d, room50, roomInfo("http://jabber.org/protocol/muc"))
+	nextEvent[RoomInvite](t, ch)
+
+	writeRaw(t, peer, floodInvite(inviteMax+1, floodRoom(0)))
+	readIQ(t, d, "disco#info")
+}
+
+func TestSec_Invite_CapKeepsPending(t *testing.T) {
+	t.Parallel()
+	c, peer, d, ch, log := inviteClient(t)
+	room0 := floodRoom(0)
+	writeRaw(t, peer, floodInvite(0, room0))
+	readIQ(t, d, "disco#info")
+
+	for i := 1; i < inviteMax; i++ {
+		room := floodRoom(i)
+		writeRaw(t, peer, floodInvite(i, room))
+		answerCheck(t, peer, d, room, roomInfo("http://jabber.org/protocol/muc"))
+		nextEvent[RoomInvite](t, ch)
+	}
+
+	room50 := floodRoom(inviteMax)
+	writeRaw(t, peer, floodInvite(inviteMax, room50))
+	waitLog(t, log, "event=invite_evicted room="+floodRoom(1), 1)
+
+	c.roomsMu.Lock()
+	_, has0 := c.invited[room0]
+	c.roomsMu.Unlock()
+	if !has0 {
+		t.Fatalf("c.invited has no entry for the pending room %s, want it kept", room0)
+	}
+}
+
+func TestSec_Invite_StrangerNotChecked(t *testing.T) {
+	t.Parallel()
+	_, peer, _, ch, log := roomClient(t)
+	writeRaw(t, peer, directInvite(`jid="`+testRoom+`"`))
+	want := RoomInvite{Room: testRoom, From: "bob@example.net/pc", Direct: true, Unchecked: true}
+	if got := waitEvent(t, ch); !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %+v, want %+v", got, want)
+	}
+	if strings.Contains(log.String(), "event=invite_check") {
+		t.Fatalf("log has event=invite_check, want no room check for a stranger")
+	}
+	writeRaw(t, peer, directInvite(`jid="`+testRoom+`"`))
+	waitLog(t, log, "reason=repeat", 1)
+	noInvite(t, ch)
+}
+
+func TestSec_Invite_SubscriptionDecidesCheck(t *testing.T) {
+	t.Parallel()
+	for _, sub := range []string{"to", "none", "from"} {
+		c, peer, d, ch, _ := roomClient(t)
+		c.mu.Lock()
+		c.contacts["bob@example.net"] = sub
+		c.mu.Unlock()
+		writeRaw(t, peer, directInvite(`jid="`+testRoom+`"`))
+		if sub == "from" {
+			answerCheck(t, peer, d, testRoom, roomInfo("http://jabber.org/protocol/muc"))
+		}
+		got := nextEvent[RoomInvite](t, ch)
+		want := (sub == "from")
+		if got.Unchecked == want {
+			t.Fatalf("sub=%q: Unchecked = %v, want %v", sub, got.Unchecked, !want)
+		}
+	}
+}
+
+func TestSec_Invite_MediatedStrangerNotChecked(t *testing.T) {
+	t.Parallel()
+	_, peer, _, ch, log := roomClient(t)
+	writeRaw(t, peer, mediatedInvite(testRoom, "", `<invite from="eve@example.net/x"/>`))
+	want := RoomInvite{Room: testRoom, From: "eve@example.net/x", Unchecked: true}
+	if got := waitEvent(t, ch); !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %+v, want %+v", got, want)
+	}
+	if strings.Contains(log.String(), "event=invite_check") {
+		t.Fatalf("log has event=invite_check, want no room check for a stranger")
+	}
+}
+
+func TestSec_Invite_MediatedSpoofedInviterUnchecked(t *testing.T) {
+	t.Parallel()
+	_, peer, _, ch, _ := inviteClient(t)
+	writeRaw(t, peer, mediatedInvite("x@evil.example", "", `<invite from="bob@example.net/pc"/>`))
+	if got := nextEvent[RoomInvite](t, ch); !got.Unchecked || got.Room != "x@evil.example" {
+		t.Fatalf("got %+v, want an Unchecked invite to x@evil.example", got)
+	}
+}
+
+func TestSec_Invite_UncheckedCapped(t *testing.T) {
+	t.Parallel()
+	c, peer, _, ch, log := roomClient(t)
+	for i := 0; i < inviteMax+10; i++ {
+		writeRaw(t, peer, strings.Replace(directInvite(`jid="`+floodRoom(i)+`"`), `id="d1"`, `id="d`+strconv.Itoa(i)+`"`, 1))
+		nextEvent[RoomInvite](t, ch)
+	}
+	waitLog(t, log, "event=invite_evicted", 10)
+	c.mu.Lock()
+	c.roomsMu.Lock()
+	n := len(c.invited)
+	c.roomsMu.Unlock()
+	c.mu.Unlock()
+	if n > inviteMax {
+		t.Fatalf("%d invites kept, want at most %d", n, inviteMax)
+	}
+}
+
+func TestSec_Invite_UncheckedNoSession(t *testing.T) {
+	t.Parallel()
+	c, peer, _, ch, _ := roomClient(t)
+	c.mu.Lock()
+	sess := c.sess
+	c.sess = nil
+	c.mu.Unlock()
+	defer func() {
+		c.mu.Lock()
+		c.sess = sess
+		c.mu.Unlock()
+	}()
+	writeRaw(t, peer, directInvite(`jid="`+testRoom+`"`))
+	if got := nextEvent[RoomInvite](t, ch); !got.Unchecked {
+		t.Fatalf("got %+v, want Unchecked", got)
+	}
+	c.mu.Lock()
+	c.roomsMu.Lock()
+	p := c.invited[testRoom]
+	c.roomsMu.Unlock()
+	c.mu.Unlock()
+	if p == nil || !p.done {
+		t.Fatalf("entry %+v, want a done entry (no check on the next session)", p)
 	}
 }

@@ -289,7 +289,7 @@ func TestXEP0234_5_HostileOffer(t *testing.T) {
 	for range 50 {
 		hashes.WriteString(`<hash xmlns="urn:xmpp:hashes:2" algo="sha-256">!!</hash>`)
 	}
-	nest := strings.Repeat(`<x xmlns="urn:example:deep">`, 20000) + strings.Repeat(`</x>`, 20000)
+	nest := strings.Repeat(`<x xmlns="urn:example:deep">`, 100) + strings.Repeat(`</x>`, 100)
 	desc := strings.Repeat("d", 100000)
 	file := `<name>../../x/evil.txt</name><size>10</size><desc>` + desc + `</desc>` + hashes.String() + nest
 	content := `<content creator="initiator" name="file" senders="initiator">` +

@@ -38,6 +38,7 @@ const (
 	omemoMaxID           = 1<<31 - 1
 	omemoMaxDevices      = 200
 	omemoMaxInactive     = 200
+	omemoMaxUnlisted     = 16
 	omemoMaxPrevSessions = 40
 	omemoPendMaxAge      = 30 * 24 * time.Hour
 
@@ -902,33 +903,7 @@ func (s omemoStore) pruneInactive(bare string, v Version, devs []omemoDevice, ow
 	if len(candidates) <= omemoMaxInactive {
 		return devs, nil, 0
 	}
-	seen, err := s.seen(bare)
-	if err != nil {
-		s.log.Debug("omemo seen record not read", "event", "omemo_prune_seen_failed", "jk", s.logJK(bare), "err", err)
-		seen = nil
-	}
-	slices.SortFunc(candidates, func(a, b uint32) int {
-		ta, okA := seen[a]
-		tb, okB := seen[b]
-		if okA != okB {
-			if !okA {
-				return -1
-			}
-			return 1
-		}
-		if okA {
-			if c := ta.Compare(tb); c != 0 {
-				return c
-			}
-		}
-		if hasIK[a] != hasIK[b] {
-			if !hasIK[a] {
-				return -1
-			}
-			return 1
-		}
-		return cmp.Compare(a, b)
-	})
+	s.oldestFirst(bare, candidates, hasIK)
 	drop := candidates[:len(candidates)-omemoMaxInactive]
 	out = devs
 	removed := 0
@@ -956,6 +931,48 @@ func (s omemoStore) pruneInactive(bare string, v Version, devs []omemoDevice, ow
 	return out, ops, pruned
 }
 
+func (s omemoStore) oldestFirst(bare string, ids []uint32, hasIK map[uint32]bool) {
+	seen, err := s.seen(bare)
+	if err != nil {
+		s.log.Debug("omemo seen record not read", "event", "omemo_prune_seen_failed", "jk", s.logJK(bare), "err", err)
+		seen = nil
+	}
+	slices.SortFunc(ids, func(a, b uint32) int {
+		ta, okA := seen[a]
+		tb, okB := seen[b]
+		if okA != okB {
+			if !okA {
+				return -1
+			}
+			return 1
+		}
+		if okA {
+			if c := ta.Compare(tb); c != 0 {
+				return c
+			}
+		}
+		if hasIK[a] != hasIK[b] {
+			if !hasIK[a] {
+				return -1
+			}
+			return 1
+		}
+		return cmp.Compare(a, b)
+	})
+}
+
+func (s omemoStore) deviceSessOps(bare string, rid uint32) ([]Op, error) {
+	var ops []Op
+	sess := binary.BigEndian.AppendUint32(append([]byte(omemoSessPrefix), s.s.jidKey(bare)...), rid)
+	for kv, err := range s.s.scanRange([]byte(omemoNS), sess, prefixEnd(sess)) {
+		if err != nil {
+			return nil, err
+		}
+		ops = append(ops, Op{NS: []byte(omemoNS), Key: kv.Key, Delete: true})
+	}
+	return ops, nil
+}
+
 func (s omemoStore) setIK(bare string, rid uint32, curveIK []byte) (changed, pinMismatch bool, err error) {
 	if len(curveIK) != 32 {
 		return false, false, fmt.Errorf("bisat: omemo: %w", omemo.ErrBadKey)
@@ -969,7 +986,38 @@ func (s omemoStore) setIK(bare string, rid uint32, curveIK []byte) (changed, pin
 		return false, false, err
 	}
 	i, found := findDevice(devs, rid)
+	var dropOps []Op
 	if !found {
+
+		var unlisted []uint32
+		hasIK := map[uint32]bool{}
+		for _, d := range devs {
+			if len(d.Versions) == 0 && d.Pin == nil {
+				unlisted = append(unlisted, d.ID)
+				hasIK[d.ID] = d.IK != nil
+			}
+		}
+		if n := len(unlisted); n >= omemoMaxUnlisted {
+			s.oldestFirst(bare, unlisted, hasIK)
+			drop := unlisted[:n-omemoMaxUnlisted+1]
+			for _, id := range drop {
+				di, ok := findDevice(devs, id)
+				if !ok {
+					continue
+				}
+				devs = slices.Delete(devs, di, di+1)
+				sops, err := s.deviceSessOps(bare, id)
+				if err != nil {
+					return false, false, err
+				}
+				dropOps = append(dropOps, sops...)
+				if s.lc != nil {
+					s.lc.Delete(omemoLabelKey{bare: bare, id: id})
+				}
+			}
+			s.log.Debug("omemo unlisted devices pruned", "event", "omemo_unlisted_pruned", "jk", s.logJK(bare), "pruned", len(drop))
+		}
+		i, _ = findDevice(devs, rid)
 		devs = slices.Insert(devs, i, omemoDevice{ID: rid})
 	}
 	d := &devs[i]
@@ -986,6 +1034,7 @@ func (s omemoStore) setIK(bare string, rid uint32, curveIK []byte) (changed, pin
 	pin := d.Pin
 	d.Pin = nil
 	ops := []Op{s.devicesOp(bare, devs)}
+	ops = append(ops, dropOps...)
 	if pin != nil {
 		pinMismatch = !bytes.Equal(pin, curveIK)
 		switch {
@@ -1003,13 +1052,11 @@ func (s omemoStore) setIK(bare string, rid uint32, curveIK []byte) (changed, pin
 		}
 	}
 	if old != nil {
-		sess := binary.BigEndian.AppendUint32(append([]byte(omemoSessPrefix), s.s.jidKey(bare)...), rid)
-		for kv, err := range s.s.scanRange([]byte(omemoNS), sess, prefixEnd(sess)) {
-			if err != nil {
-				return false, false, err
-			}
-			ops = append(ops, Op{NS: []byte(omemoNS), Key: kv.Key, Delete: true})
+		sessOps, err := s.deviceSessOps(bare, rid)
+		if err != nil {
+			return false, false, err
 		}
+		ops = append(ops, sessOps...)
 		if err := s.s.batch(ops); err != nil {
 			return false, false, err
 		}

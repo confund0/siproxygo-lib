@@ -7,6 +7,7 @@ import (
 	"encoding/xml"
 	"fmt"
 	"strconv"
+	"time"
 
 	"mellium.im/xmlstream"
 
@@ -15,9 +16,11 @@ import (
 	"github.com/confund0/siproxygo-lib/internal/xmpp/stanza"
 )
 
+const inviteMax = 50
+
 type RoomInvite struct {
 	Room, From, Reason, Password, Thread string
-	Continue, Direct                     bool
+	Continue, Direct, Unchecked          bool
 }
 
 type RoomDeclined struct{ Room, From, Reason string }
@@ -25,6 +28,7 @@ type RoomDeclined struct{ Room, From, Reason string }
 type inviteCheck struct {
 	inv  RoomInvite
 	done bool
+	at   time.Time
 }
 
 type directInviteXML struct {
@@ -88,6 +92,8 @@ func (c *Client) roomInvite(m *msgXML, e MessageReceived) bool {
 	default:
 		return false
 	}
+
+	inv.Unchecked = !c.presenceAllowed(roomOf(e.From))
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.roomsMu.Lock()
@@ -107,14 +113,25 @@ func (c *Client) roomInvite(m *msgXML, e MessageReceived) bool {
 
 		reason = "repeat"
 	}
+	if (reason == "" || reason == "no_session") && !c.inviteRoomLocked() {
+		reason = "full"
+	}
+	if inv.Unchecked && (reason == "" || reason == "no_session") {
+
+		p := &inviteCheck{inv: inv, done: true, at: time.Now()}
+		c.invited[inv.Room] = p
+		c.log.Debug("room invite", "event", "room_invite", "room", inv.Room, "direct", inv.Direct, "unchecked", true)
+		c.emit(inv)
+		return true
+	}
 	switch reason {
 	case "no_session":
-		p := &inviteCheck{inv: inv}
+		p := &inviteCheck{inv: inv, at: time.Now()}
 		c.invited[inv.Room] = p
 		c.log.Debug("room invite check deferred", "event", "invite_check_deferred", "room", inv.Room)
 		return true
 	case "":
-		p := &inviteCheck{inv: inv}
+		p := &inviteCheck{inv: inv, at: time.Now()}
 		c.invited[inv.Room] = p
 		c.log.Debug("room invite check", "event", "invite_check", "room", inv.Room, "direct", inv.Direct)
 		c.goSess("invite check", func(ctx context.Context) { c.checkInvite(ctx, p) })
@@ -123,6 +140,25 @@ func (c *Client) roomInvite(m *msgXML, e MessageReceived) bool {
 		c.log.Debug("room invite dropped", "event", "invite_dropped", "reason", reason, "room", inv.Room, "id", m.ID)
 		return true
 	}
+}
+
+func (c *Client) inviteRoomLocked() bool {
+	if len(c.invited) < inviteMax {
+		return true
+	}
+	var oldestRoom string
+	var oldest time.Time
+	for room, p := range c.invited {
+		if p.done && (oldestRoom == "" || p.at.Before(oldest)) {
+			oldestRoom, oldest = room, p.at
+		}
+	}
+	if oldestRoom == "" {
+		return false
+	}
+	delete(c.invited, oldestRoom)
+	c.log.Debug("room invite evicted", "event", "invite_evicted", "room", oldestRoom)
+	return true
 }
 
 func (c *Client) checkInvite(ctx context.Context, p *inviteCheck) {

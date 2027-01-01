@@ -24,6 +24,28 @@ import (
 
 const callEndedKeep = 24 * time.Hour
 
+const (
+	maxRinging       = 8
+	maxRingingPerJID = 1
+)
+
+const (
+	maxSIDLen         = 256
+	maxHeldCandidates = 256
+)
+
+const maxCallsEnded = 1024
+
+const (
+	proposeRate   = 10
+	proposeWindow = time.Minute
+)
+
+type callRateWin struct {
+	start time.Time
+	n     int
+}
+
 type callState int
 
 const (
@@ -58,6 +80,8 @@ type call struct {
 	owed      []string
 	gone      []string
 	lostAdd   []jingle.Content
+
+	candCapped bool
 }
 
 type callSend struct {
@@ -107,6 +131,8 @@ func (c *Client) Call(to string, media []string, sid string) (string, error) {
 	}
 	if sid == "" {
 		sid = newCallSID()
+	} else if len(sid) > maxSIDLen {
+		return "", fmt.Errorf("bisat: call: sid too long: %w", ErrInvalidArgument)
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -464,10 +490,19 @@ func (c *Client) addCall(cl *call) {
 
 func (c *Client) markEnded(sid string) {
 	now := time.Now()
+	var oldestKey string
+	var oldestAt time.Time
 	for s, at := range c.callsEnded {
 		if now.Sub(at) > callEndedKeep {
 			delete(c.callsEnded, s)
+			continue
 		}
+		if oldestKey == "" || at.Before(oldestAt) {
+			oldestKey, oldestAt = s, at
+		}
+	}
+	if _, ok := c.callsEnded[sid]; !ok && len(c.callsEnded) >= maxCallsEnded && oldestKey != "" {
+		delete(c.callsEnded, oldestKey)
 	}
 	if c.callsEnded == nil {
 		c.callsEnded = map[string]time.Time{}
@@ -505,6 +540,7 @@ func (c *Client) endCalls(reason CallReason, keep bool) {
 		c.callHoldGen++
 		c.callHoldPing = false
 		c.callsEnded = nil
+		c.callRate = nil
 		c.callHeld = nil
 	}
 	for _, cl := range again {

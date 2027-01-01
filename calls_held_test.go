@@ -169,7 +169,8 @@ func TestXEP0353_5_CatchupLateEntry(t *testing.T) {
 	sid1, sid2 := newCallSID(), newCallSID()
 	p.write(jmiFrom(callPeerJID, proposeEl(sid1, "audio")+delayEl(stamp)))
 	ping1 := p.readPing()
-	p.write(jmiFrom(callPeerJID, proposeEl(sid2, "audio")+delayEl(stamp)))
+
+	p.write(jmiFrom("carol@example.net/res", proposeEl(sid2, "audio")+delayEl(stamp)))
 	p.ack(ping1)
 	in1 := nextEvent[CallIncoming](t, p.ch)
 	if in1.SID != sid1 {

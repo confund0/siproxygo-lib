@@ -42,6 +42,8 @@ type mamItem struct {
 type mamOpen struct {
 	from  jid.JID
 	items []mamItem
+	max   int
+	over  int
 }
 
 type mamResultXML struct {
@@ -133,6 +135,8 @@ func (c *Client) mamResult(local jid.JID, m *topMsgXML) {
 		reason = "from"
 	case r.ID == "":
 		reason = "id"
+	case len(q.items) >= q.max:
+		q.over++
 	default:
 		q.items = append(q.items, it)
 	}
@@ -511,7 +515,7 @@ func (r *mamRun) roomPages(ctx context.Context, rec mamRec, start time.Time, lim
 func (r *mamRun) fetch(ctx context.Context, q history.Query) ([]mamItem, history.Result, error) {
 	c := r.c
 	var iq stanza.IQ
-	open := &mamOpen{}
+	open := &mamOpen{max: int(q.Limit)}
 	if r.room != nil {
 		select {
 		case c.mamSlots <- struct{}{}:
@@ -537,7 +541,12 @@ func (r *mamRun) fetch(ctx context.Context, q history.Query) ([]mamItem, history
 
 	items := open.items
 	delete(c.mamOpen, q.ID)
+	over := open.over
 	c.mu.Unlock()
+	if over > 0 {
+		r.debug("mam results past the page limit dropped", "event", "mam_results_dropped",
+			"reason", "limit", "n", over, "limit", q.Limit)
+	}
 	return items, fin, err
 }
 

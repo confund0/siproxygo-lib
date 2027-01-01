@@ -50,7 +50,7 @@ func sharedFiles(log *slog.Logger, m *msgXML) (files []SharedFile, bodyIsFallbac
 		sf := SharedFile{
 			ID:          fs.ID,
 			Disposition: fs.Disposition,
-			Name:        fs.Meta.Name,
+			Name:        peerFileName(fs.Meta.Name),
 			MediaType:   fs.Meta.MediaType,
 			Desc:        fs.Meta.Desc,
 		}
@@ -260,7 +260,14 @@ func aesgcmFileName(u string) string {
 	if un, err := url.PathUnescape(name); err == nil {
 		name = un
 	}
-	return name
+	return peerFileName(name)
+}
+
+func peerFileName(name string) string {
+	if name == "" {
+		return ""
+	}
+	return fileBaseName(name)
 }
 
 type countWriter struct {

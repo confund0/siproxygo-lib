@@ -50,6 +50,10 @@ func (c *Client) decodeJMI(m *msgXML) (jingle.JMI, bool) {
 		c.log.Debug("call message ignored", "event", "jmi_ignored", "reason", "bad", "err", err)
 		return el, false
 	}
+	if len(el.ID) > maxSIDLen {
+		c.log.Debug("call message ignored", "event", "jmi_ignored", "reason", "sid_long", "len", len(el.ID))
+		return el, false
+	}
 	return el, true
 }
 
@@ -83,6 +87,8 @@ func (c *Client) handleJMI(local jid.JID, m *topMsgXML) {
 		return
 	}
 	name, from := el.XMLName.Local, m.From
+
+	ownRTP := name == "propose" && c.capsAny(local.Bare().String(), jingle.NSRTP)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if from.Equal(jid.JID{}) || from.Bare().Equal(local.Bare()) {
@@ -106,10 +112,10 @@ func (c *Client) handleJMI(local jid.JID, m *topMsgXML) {
 	if name == "propose" {
 		if m.Delay != nil {
 
-			c.holdPropose(local, from, el, m)
+			c.holdPropose(local, from, el, m, ownRTP)
 			return
 		}
-		c.jmiPropose(local, from, el, m)
+		c.jmiPropose(local, from, el, m, ownRTP)
 		return
 	}
 	if i, ok := c.heldFind(el.ID); ok {
@@ -288,6 +294,78 @@ func (c *Client) callWith(bare jid.JID, f func(*call) bool) *call {
 	return nil
 }
 
+func ringing(cl *call) bool {
+	return !cl.outgoing && (cl.state == callProposed || !cl.jmi && cl.state == callInitiated)
+}
+
+func (c *Client) callCapped(bare jid.JID) string {
+	total, n := 0, 0
+	for _, cl := range c.calls {
+		if ringing(cl) {
+			total++
+			if cl.peer.Bare().Equal(bare) {
+				n++
+			}
+		}
+	}
+	for _, h := range c.callHeld {
+		total++
+		if h.from.Bare().Equal(bare) {
+			n++
+		}
+	}
+	switch {
+	case total >= maxRinging:
+		return "total"
+	case n >= maxRingingPerJID:
+		return "jid"
+	default:
+		return ""
+	}
+}
+
+func (c *Client) proposeCapped(bare jid.JID) string {
+	if c.callWith(bare, func(cl *call) bool { return cl.outgoing && cl.state == callProposed || cl.state >= callProceeded }) != nil {
+		return ""
+	}
+	return c.callCapped(bare)
+}
+
+func (c *Client) proposeRated(from jid.JID, sid string) bool {
+	now := time.Now()
+	for k, w := range c.callRate {
+		if now.Sub(w.start) >= proposeWindow {
+			delete(c.callRate, k)
+		}
+	}
+	if c.callRate == nil {
+		c.callRate = map[string]callRateWin{}
+	}
+	bare := from.Bare().String()
+	w := c.callRate[bare]
+	if w.start.IsZero() {
+		w.start = now
+	}
+	w.n++
+	c.callRate[bare] = w
+	if w.n <= proposeRate {
+		return true
+	}
+	if w.n == proposeRate+1 {
+		c.log.Debug("call propose dropped", "event", "call_rate", "from", bare, "sid", sid)
+	}
+	return false
+}
+
+func (c *Client) proposeBusy(from jid.JID, sid string, media []string, limit string, ownRTP bool) {
+	c.log.Debug("call propose rejected", "event", "call_capped", "sid", sid, "cap", limit)
+	if !ownRTP {
+		rej := jmiReason("reject", sid, ReasonBusy)
+		c.queueCall(callSend{sid: sid, to: from, m: rej, id: rand.Text()})
+	}
+	c.emit(CallMissed{SID: sid, From: from.String(), Media: media, Reason: ReasonBusy})
+}
+
 func proposeMedia(el jingle.JMI) []string {
 	var media []string
 	for _, d := range el.Descriptions {
@@ -299,7 +377,7 @@ func proposeMedia(el jingle.JMI) []string {
 	return media
 }
 
-func (c *Client) jmiPropose(local, from jid.JID, el jingle.JMI, m *topMsgXML) {
+func (c *Client) jmiPropose(local, from jid.JID, el jingle.JMI, m *topMsgXML, ownRTP bool) {
 	media := proposeMedia(el)
 
 	tie := c.callWith(from.Bare(), func(cl *call) bool { return cl.outgoing && cl.state == callProposed })
@@ -313,6 +391,14 @@ func (c *Client) jmiPropose(local, from jid.JID, el jingle.JMI, m *topMsgXML) {
 	case !c.callsEnded[el.ID].IsZero():
 
 		c.log.Debug("call message ignored", "event", "jmi_ignored", "element", "propose", "sid", el.ID, "reason", "ended_session")
+		return
+	}
+
+	if m.Delay == nil && !c.proposeRated(from, el.ID) {
+		return
+	}
+	if limit := c.proposeCapped(from.Bare()); limit != "" {
+		c.proposeBusy(from, el.ID, media, limit, ownRTP)
 		return
 	}
 	replaces := ""
@@ -355,7 +441,7 @@ func (c *Client) heldFind(sid string) (int, bool) {
 	return i, i >= 0
 }
 
-func (c *Client) holdPropose(local, from jid.JID, el jingle.JMI, m *topMsgXML) {
+func (c *Client) holdPropose(local, from jid.JID, el jingle.JMI, m *topMsgXML, ownRTP bool) {
 	media := proposeMedia(el)
 	switch {
 	case len(media) == 0:
@@ -373,11 +459,18 @@ func (c *Client) holdPropose(local, from jid.JID, el jingle.JMI, m *topMsgXML) {
 		c.log.Debug("call message ignored", "event", "jmi_held_dup", "sid", el.ID)
 		return
 	}
+	if !c.proposeRated(from, el.ID) {
+		return
+	}
 	delay := c.delayTime(m.Delay, m.ID)
 	if !delay.IsZero() && time.Since(delay) > callEndedKeep {
 		c.markEnded(el.ID)
 		c.log.Debug("call held propose expired", "event", "jmi_held_expired", "sid", el.ID)
 		c.emit(CallMissed{SID: el.ID, From: from.String(), Media: media, Delay: delay, Reason: ReasonExpired})
+		return
+	}
+	if limit := c.proposeCapped(from.Bare()); limit != "" {
+		c.proposeBusy(from, el.ID, media, limit, ownRTP)
 		return
 	}
 	c.callHeld = append(c.callHeld, heldPropose{local: local, from: from, el: el, m: m})
@@ -466,6 +559,11 @@ func (c *Client) heldPing(ctx context.Context, sess *xmpp.Session, gen int) {
 }
 
 func (c *Client) flushHeld(gen int, pingErr error) {
+	var ownRTP bool
+	if local := c.BoundJID(); local != "" {
+		bare, _, _ := strings.Cut(local, "/")
+		ownRTP = c.capsAny(bare, jingle.NSRTP)
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if gen != c.callHoldGen {
@@ -483,7 +581,7 @@ func (c *Client) flushHeld(gen int, pingErr error) {
 	c.callHeld = rest
 	c.log.Debug("call hold flush", "event", "jmi_held_flush", "gen", gen, "n", len(due), "err", pingErr)
 	for _, h := range due {
-		c.jmiPropose(h.local, h.from, h.el, h.m)
+		c.jmiPropose(h.local, h.from, h.el, h.m, ownRTP)
 	}
 	if slices.ContainsFunc(c.callHeld, func(h heldPropose) bool { return h.gen == 0 }) {
 		c.startHoldPing()
@@ -497,6 +595,9 @@ func (c *Client) handleJingle(iq stanza.IQ, t xmlstream.TokenReadEncoder, start 
 	switch {
 	case err != nil || j.SID == "" || !jingle.ValidAction(j.Action):
 		c.log.Debug("jingle request bad", "event", "jingle_bad", "action", j.Action, "err", err)
+		se = &stanza.Error{Type: stanza.Cancel, Condition: stanza.BadRequest}
+	case len(j.SID) > maxSIDLen:
+		c.log.Debug("jingle request bad", "event", "jingle_bad", "reason", "sid_long", "len", len(j.SID))
 		se = &stanza.Error{Type: stanza.Cancel, Condition: stanza.BadRequest}
 	default:
 		c.mu.Lock()
@@ -646,6 +747,16 @@ func (c *Client) jingleInitiate(from jid.JID, cl *call, j *jingle.Jingle) *stanz
 		c.log.Debug("jingle request of an ended call", "event", "jingle_unknown_session", "action", j.Action, "sid", j.SID)
 		return unknownSession()
 	case cl == nil:
+		if !c.proposeRated(from, j.SID) {
+			c.queueCall(callSend{sid: j.SID, to: from, j: &jingle.Jingle{Action: jingle.ActionSessionTerminate, SID: j.SID, Reason: &jingle.Reason{Condition: string(ReasonBusy)}}, soft: true})
+			return nil
+		}
+		if limit := c.callCapped(from.Bare()); limit != "" {
+			c.log.Debug("jingle initiate refused", "event", "jingle_initiate_refused", "reason", "busy", "cap", limit, "sid", j.SID)
+			c.queueCall(callSend{sid: j.SID, to: from, j: &jingle.Jingle{Action: jingle.ActionSessionTerminate, SID: j.SID, Reason: &jingle.Reason{Condition: string(ReasonBusy)}}, soft: true})
+			c.emit(CallMissed{SID: j.SID, From: from.String(), Media: media, Reason: ReasonBusy})
+			return nil
+		}
 
 		cl = &call{sid: j.SID, peer: from, state: callInitiated, media: media}
 	case !cl.outgoing && cl.jmi && cl.state == callProceeded && from.Equal(cl.peer):
@@ -690,7 +801,12 @@ func (c *Client) transportInfo(cl *call, j *jingle.Jingle) *stanza.Error {
 		if k := pendingAdd(cl, ct); k >= 0 {
 
 			tr := cl.peerAdd.Contents[k].Transport
-			tr.Candidates = append(tr.Candidates, ct.Transport.Candidates...)
+			room := max(0, maxHeldCandidates-heldCandidates(cl))
+			add := ct.Transport.Candidates[:min(len(ct.Transport.Candidates), room)]
+			if len(add) < len(ct.Transport.Candidates) {
+				c.capCandidates(cl)
+			}
+			tr.Candidates = append(tr.Candidates, add...)
 			c.log.Debug("call candidates held", "event", "call_candidate_held", "sid", cl.sid, "mid", ct.Name)
 			continue
 		}
@@ -717,6 +833,10 @@ func (c *Client) transportInfo(cl *call, j *jingle.Jingle) *stanza.Error {
 			}
 			cand := ICECandidate{Candidate: s, Mid: ct.Name, MLineIndex: i, Ufrag: ct.Transport.Ufrag}
 			if cl.state != callActive {
+				if heldCandidates(cl) >= maxHeldCandidates {
+					c.capCandidates(cl)
+					continue
+				}
 				cl.held = append(cl.held, cand)
 				continue
 			}
@@ -731,6 +851,26 @@ func pendingAdd(cl *call, ct jingle.Content) int {
 		return -1
 	}
 	return slices.IndexFunc(cl.peerAdd.Contents, named(ct.Name))
+}
+
+func heldCandidates(cl *call) int {
+	n := len(cl.held)
+	if cl.peerAdd != nil {
+		for _, ct := range cl.peerAdd.Contents {
+			if ct.Transport != nil {
+				n += len(ct.Transport.Candidates)
+			}
+		}
+	}
+	return n
+}
+
+func (c *Client) capCandidates(cl *call) {
+	if cl.candCapped {
+		return
+	}
+	cl.candCapped = true
+	c.log.Debug("call candidates dropped", "event", "call_candidate_capped", "sid", cl.sid, "max", maxHeldCandidates)
 }
 
 func remoteUfrag(cl *call, name string) string {

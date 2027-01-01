@@ -51,7 +51,8 @@ func decodeStreamErr(start xml.StartElement, r xml.TokenReader) error {
 		return nil
 	}
 	e := stream.Error{}
-	err := xml.NewTokenDecoder(r).DecodeElement(&e, &start)
+
+	err := xml.NewTokenDecoder(xmlstream.MultiReader(xmlstream.Token(start), r)).Decode(&e)
 	if err != nil {
 		return err
 	}

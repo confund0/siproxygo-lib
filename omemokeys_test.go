@@ -274,6 +274,7 @@ func TestXEP0384_5_6_RepublishAfterPreKeyUse(t *testing.T) {
 		kick := make(chan struct{}, 1)
 		r.c.mu.Lock()
 		r.c.omemoKick = kick
+		r.c.contacts[omemoBob] = "both"
 		r.c.mu.Unlock()
 		before := preKeyIDs(mustBundle(t, r.c.omemo, v))
 

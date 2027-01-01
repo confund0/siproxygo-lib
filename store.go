@@ -36,7 +36,8 @@ const storeVersion = 1
 const (
 	metaNS     = "meta"
 	versionKey = "version"
-	capsNS     = "caps"
+	capsNS     = "capsjid"
+	oldCapsNS  = "caps"
 	rosterNS   = "roster"
 	rosterKey  = "roster"
 	mamNS      = "mam"

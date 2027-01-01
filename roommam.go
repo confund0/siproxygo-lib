@@ -62,7 +62,8 @@ func (c *Client) roomCurrent(r *mucRoom, gen int) bool {
 }
 
 func (c *Client) roomLiveMark(conv string, m *topMsgXML) {
-	if m.Type != stanza.GroupChatMessage {
+
+	if m.Type != stanza.GroupChatMessage || m.Received != nil || m.Sent != nil {
 		return
 	}
 	id := ""

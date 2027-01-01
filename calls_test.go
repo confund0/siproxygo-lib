@@ -1602,10 +1602,11 @@ func TestXEP0353_5_DelayedPropose(t *testing.T) {
 	t.Parallel()
 	p := newCallPeer(t)
 
-	for _, age := range []time.Duration{time.Hour, 2 * time.Hour} {
+	for i, age := range []time.Duration{time.Hour, 2 * time.Hour} {
+		from := fmt.Sprintf("delay%d@example.net/r", i)
 		sid := newCallSID()
 		stamp := time.Now().Add(-age).Format(time.RFC3339)
-		p.write(jmiFrom(callPeerJID, proposeEl(sid, "audio")+delayEl(stamp)))
+		p.write(jmiFrom(from, proposeEl(sid, "audio")+delayEl(stamp)))
 		ping := p.readPing()
 		p.ack(ping)
 		want, _ := time.Parse(time.RFC3339, stamp)
@@ -1614,7 +1615,7 @@ func TestXEP0353_5_DelayedPropose(t *testing.T) {
 		}
 	}
 	sid := newCallSID()
-	p.write(jmiFrom(callPeerJID, proposeEl(sid, "audio")))
+	p.write(jmiFrom("delay2@example.net/r", proposeEl(sid, "audio")))
 	if in := nextEvent[CallIncoming](t, p.ch); in.SID != sid || !in.Delay.IsZero() {
 		t.Fatalf("got %+v, want %s with no Delay", in, sid)
 	}

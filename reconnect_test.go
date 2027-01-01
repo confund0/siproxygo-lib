@@ -63,6 +63,7 @@ func newRetryStub(t *testing.T) *retryStub {
 		s.ns <- n
 		return s.delay
 	}
+	c.shortSession = 0
 	s.c = c
 	t.Cleanup(func() { c.Close() })
 	return s

@@ -246,12 +246,17 @@ func TestXEP0115_5_4_IllFormed(t *testing.T) {
 		{"same FORM_TYPE", disco.Info{Form: []form.Data{*form.New(form.Result, hidden("urn:a")), *form.New(form.Result, hidden("urn:a"))}}, true},
 		{"FORM_TYPE values differ", disco.Info{Form: []form.Data{*form.New(form.Result, hidden("urn:a", "urn:b"))}}, true},
 		{"identity names differ", disco.Info{Identity: []info.Identity{ident, {Category: "client", Type: "pc", Name: "b"}}}, false},
-		{"FORM_TYPE same value twice", disco.Info{Form: []form.Data{*form.New(form.Result, hidden("urn:a", "urn:a"))}}, false},
+		{"FORM_TYPE same value twice", disco.Info{Form: []form.Data{*form.New(form.Result, hidden("urn:a", "urn:a"), form.Text("x", form.Value("1")))}}, false},
+		{"FORM_TYPE alone", disco.Info{Form: []form.Data{*form.New(form.Result, hidden("urn:a"))}}, true},
 		{"forms without FORM_TYPE", disco.Info{Form: []form.Data{
 			*form.New(form.Result, form.Text("x", form.Value("1"))),
 			*form.New(form.Result, form.Text("x", form.Value("1"))),
 		}}, false},
 	} {
+		if len(tc.in.Identity) == 0 {
+
+			tc.in.Identity = []info.Identity{{Category: "client", Type: "pc"}}
+		}
 		if err := tc.in.CapsCheck(); (err != nil) != tc.bad {
 			t.Errorf("%s: CapsCheck() = %v, want ill-formed %v", tc.name, err, tc.bad)
 		}
@@ -269,5 +274,101 @@ func TestXEP0115_5_1_LtLiteral(t *testing.T) {
 	}
 	if got, want := in.Hash(sha1.New()), capsHash("client/pc//SomeClient&lt;x<"); got != want {
 		t.Errorf("wrong hash: want=%s, got=%s", want, got)
+	}
+}
+
+func TestSec_Caps_LtFeatureCollision(t *testing.T) {
+	id := []info.Identity{{Category: "client", Type: "pc", Name: "Victim"}}
+	clean := disco.Info{Identity: id, Features: []info.Feature{
+		{Var: "http://jabber.org/protocol/caps"},
+		{Var: "urn:xmpp:omemo:2"},
+		{Var: "urn:xmpp:receipts"},
+	}}
+	spoofed := disco.Info{Identity: id, Features: []info.Feature{
+		{Var: "http://jabber.org/protocol/caps<urn:xmpp:omemo:2<urn:xmpp:receipts"},
+	}}
+	if got, want := spoofed.Hash(sha1.New()), clean.Hash(sha1.New()); got != want {
+		t.Fatalf("no collision: spoofed=%s, clean=%s", got, want)
+	}
+	if err := spoofed.CapsCheck(); err == nil {
+		t.Error("CapsCheck() on the spoofed info = nil, want an error")
+	}
+	if err := clean.CapsCheck(); err != nil {
+		t.Errorf("CapsCheck() on the clean info = %v, want nil", err)
+	}
+}
+
+func TestSec_Caps_LtAnyFieldRejected(t *testing.T) {
+	hiddenForm := func(fields ...form.Field) form.Data {
+		all := append([]form.Field{form.Result, form.Hidden("FORM_TYPE", form.Value("urn:a"))}, fields...)
+		return *form.New(all...)
+	}
+	for _, tc := range []struct {
+		name string
+		in   disco.Info
+		bad  bool
+	}{
+		{"'<' in identity category", disco.Info{Identity: []info.Identity{{Category: "client<x", Type: "pc"}}}, true},
+		{"'<' in identity type", disco.Info{Identity: []info.Identity{{Category: "client", Type: "pc<x"}}}, true},
+		{"'<' in identity lang", disco.Info{Identity: []info.Identity{{Category: "client", Type: "pc", Lang: "x<y"}}}, true},
+		{"'<' in identity name", disco.Info{Identity: []info.Identity{{Category: "client", Type: "pc", Name: "x<y"}}}, true},
+		{"'/' in identity category", disco.Info{Identity: []info.Identity{{Category: "client/pc", Type: "x"}}}, true},
+		{"'/' in identity type", disco.Info{Identity: []info.Identity{{Category: "client", Type: "pc/x"}}}, true},
+		{"'/' in identity lang", disco.Info{Identity: []info.Identity{{Category: "client", Type: "pc", Lang: "x/y"}}}, true},
+		{"'<' in feature var", disco.Info{Features: []info.Feature{{Var: "urn:a<urn:b"}}}, true},
+		{"'<' in FORM_TYPE value", disco.Info{Form: []form.Data{
+			*form.New(form.Result, form.Hidden("FORM_TYPE", form.Value("urn:a<b"))),
+		}}, true},
+		{"'<' in field var", disco.Info{Form: []form.Data{hiddenForm(form.Text("x<y", form.Value("1")))}}, true},
+		{"'<' in field value", disco.Info{Form: []form.Data{hiddenForm(form.Text("x", form.Value("1<2")))}}, true},
+		{"':' in identity category", disco.Info{Identity: []info.Identity{{Category: "http:", Type: "pc"}}}, true},
+		{"'.' in identity lang", disco.Info{Identity: []info.Identity{{Category: "client", Type: "pc", Lang: "jabber.org"}}}, true},
+		{"empty identity type", disco.Info{Identity: []info.Identity{{Category: "client"}}}, true},
+		{"language tag en-US", disco.Info{Identity: []info.Identity{{Category: "client", Type: "pc", Lang: "en-US"}}}, false},
+		{"'/' in identity name", disco.Info{Identity: []info.Identity{{Category: "client", Type: "pc", Name: "x/y"}}}, false},
+		{"name with the four characters &lt;", disco.Info{Identity: []info.Identity{{Category: "client", Type: "pc", Name: "&lt;"}}}, false},
+		{"'<' in a value of a form without a hidden FORM_TYPE", disco.Info{
+			Form: []form.Data{*form.New(form.Result, form.Text("x", form.Value("1<2")))},
+		}, false},
+	} {
+		if len(tc.in.Identity) == 0 {
+
+			tc.in.Identity = []info.Identity{{Category: "client", Type: "pc"}}
+		}
+		if err := tc.in.CapsCheck(); (err != nil) != tc.bad {
+			t.Errorf("%s: CapsCheck() = %v, want ill-formed %v", tc.name, err, tc.bad)
+		}
+	}
+}
+
+func TestSec_Caps_SectionShiftRejected(t *testing.T) {
+	bob := info.Identity{Category: "client", Type: "pc", Name: "Bob"}
+	victim := disco.Info{
+		Identity: []info.Identity{bob},
+		Features: []info.Feature{{Var: "http://jabber.org/protocol/caps"}, {Var: "urn:xmpp:jingle:1"}, {Var: "urn:xmpp:omemo:2"}},
+	}
+	for name, spoof := range map[string]disco.Info{
+		"feature into identity": {
+			Identity: []info.Identity{bob, {Category: "http:", Lang: "jabber.org", Name: "protocol/caps"}},
+			Features: []info.Feature{{Var: "urn:xmpp:jingle:1"}, {Var: "urn:xmpp:omemo:2"}},
+		},
+		"identity into feature": {
+			Features: []info.Feature{{Var: "client/pc//Bob"}, {Var: "http://jabber.org/protocol/caps"}, {Var: "urn:xmpp:jingle:1"}, {Var: "urn:xmpp:omemo:2"}},
+		},
+		"feature into a form": {
+			Identity: []info.Identity{bob},
+			Features: []info.Feature{{Var: "http://jabber.org/protocol/caps"}, {Var: "urn:xmpp:jingle:1"}},
+			Form:     []form.Data{*form.New(form.Result, form.Hidden("FORM_TYPE", form.Value("urn:xmpp:omemo:2")))},
+		},
+	} {
+		if spoof.Hash(sha1.New()) != victim.Hash(sha1.New()) {
+			t.Fatalf("%s: no collision, the test does not build a spoof", name)
+		}
+		if spoof.CapsCheck() == nil {
+			t.Errorf("%s: CapsCheck passed a spoof of another client's ver", name)
+		}
+	}
+	if err := victim.CapsCheck(); err != nil {
+		t.Fatalf("victim: %v, want nil", err)
 	}
 }

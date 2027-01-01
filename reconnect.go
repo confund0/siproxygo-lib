@@ -23,6 +23,8 @@ import (
 
 const maxRetryDelay = 5 * time.Minute
 
+const shortSession = 60 * time.Second
+
 type retryRun struct {
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -75,7 +77,14 @@ func sessionVersion(cs *tls.ClientSessionState) (uint16, bool) {
 
 func (c *Client) startRetry() {
 	ctx, cancel := context.WithCancel(context.Background())
-	rt := &retryRun{ctx: ctx, cancel: cancel, wake: make(chan struct{}, 1), loc: c.smLocation()}
+	n, life := 0, time.Since(c.upAt)
+	if life < c.shortSession {
+		n = c.upN + 1
+		c.log.Debug("short session, backoff kept", "event", "retry_carry", "n", n, "lifetime", life)
+	} else {
+		c.log.Debug("backoff reset", "event", "retry_reset", "lifetime", life)
+	}
+	rt := &retryRun{ctx: ctx, cancel: cancel, wake: make(chan struct{}, 1), n: n, loc: c.smLocation()}
 	c.retry = rt
 	go c.reconnect(rt)
 }
@@ -254,7 +263,11 @@ func (c *Client) retarget(err error) {
 
 		if addr := c.redirect(err, true, 0); addr != "" {
 			c.retry.addr = addr
-			wake(c.retry.wake)
+			if c.retry.n == 0 {
+				wake(c.retry.wake)
+			} else {
+				c.log.Debug("redirect after backoff", "event", "redirect_wait", "n", c.retry.n)
+			}
 		}
 	case stream.Conflict.Err:
 		if c.jid.Resourcepart() == "" {

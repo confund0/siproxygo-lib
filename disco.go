@@ -3,7 +3,10 @@
 package bisat
 
 import (
+	"bytes"
+	"cmp"
 	"context"
+	"encoding/binary"
 	"encoding/xml"
 	"errors"
 	"fmt"
@@ -241,12 +244,18 @@ func (c *Client) DiscoItems(ctx context.Context, to, node string) ([]DiscoItem, 
 
 const capsFetchTimeout = 30 * time.Second
 
+const capsPerJID = 8
+
 type capsRef struct {
 	hash      crypto.Hash
 	node, ver string
 }
 
-func (r capsRef) key() string { return r.hash.String() + "\x00" + r.ver }
+func (r capsRef) key(bare string) string { return bare + "\x00" + r.hash.String() + "\x00" + r.ver }
+
+func (c *Client) capsStoreKey(bare string, r capsRef) []byte {
+	return append(c.store.jidKey(bare), r.hash.String()+"\x00"+r.ver...)
+}
 
 type rawCaps struct {
 	Hash string `xml:"hash,attr"`
@@ -278,16 +287,17 @@ type jidCaps struct {
 	info disco.Info
 }
 
-func (c *Client) capsSeen(f string, ref capsRef, reason string) (fetch bool) {
+func (c *Client) capsSeen(f jid.JID, ref capsRef, reason string) (fetch bool) {
+	fs := f.String()
 	if !ref.hash.Available() {
-		c.log.Debug("caps ignored", "event", "caps_ignored", "reason", reason, "jid", f)
-		delete(c.peerCaps, f)
-		delete(c.jidInfo, f)
+		c.log.Debug("caps ignored", "event", "caps_ignored", "reason", reason, "jid", fs)
+		delete(c.peerCaps, fs)
+		delete(c.jidInfo, fs)
 		return false
 	}
-	c.peerCaps[f] = ref
-	key := ref.key()
-	if jc, ok := c.jidInfo[f]; c.capsKnown[key] || c.capsFetching[key] || (ok && jc.ver == ref.ver) {
+	c.peerCaps[fs] = ref
+	key := ref.key(f.Bare().String())
+	if jc, ok := c.jidInfo[fs]; c.capsKnown[key] || c.capsFetching[key] || (ok && jc.ver == ref.ver) {
 		return false
 	}
 	return true
@@ -311,7 +321,7 @@ func (c *Client) capsFetch(ctx context.Context, sess *xmpp.Session, f jid.JID, r
 	defer func() {
 		r := recover()
 		c.mu.Lock()
-		delete(c.capsFetching, ref.key())
+		delete(c.capsFetching, ref.key(f.Bare().String()))
 		same := c.sess == sess
 		c.mu.Unlock()
 		if r != nil {
@@ -346,7 +356,7 @@ func (c *Client) capsInfo(ctx context.Context, sess *xmpp.Session, f jid.JID) (i
 }
 
 func (c *Client) peerCapsInfos(bare string) (infos []disco.Info, missing int) {
-	var keys []string
+	var refs []capsRef
 	c.mu.Lock()
 	for full, ref := range c.peerCaps {
 		if !strings.HasPrefix(full, bare+"/") {
@@ -355,12 +365,12 @@ func (c *Client) peerCapsInfos(bare string) (infos []disco.Info, missing int) {
 		if jc, ok := c.jidInfo[full]; ok && jc.ver == ref.ver {
 			infos = append(infos, jc.info)
 		} else {
-			keys = append(keys, ref.key())
+			refs = append(refs, ref)
 		}
 	}
 	c.mu.Unlock()
-	for _, k := range keys {
-		if inf, ok := c.capsLoad(k); ok {
+	for _, ref := range refs {
+		if inf, ok := c.capsLoad(bare, ref); ok {
 			infos = append(infos, inf)
 		} else {
 			missing++
@@ -398,7 +408,8 @@ func (c *Client) capsResources(bare string, features ...string) []string {
 		inf  disco.Info
 	}
 	type unloaded struct {
-		full, key string
+		full string
+		ref  capsRef
 	}
 	var have []known
 	var wait []unloaded
@@ -410,7 +421,7 @@ func (c *Client) capsResources(bare string, features ...string) []string {
 		if jc, ok := c.jidInfo[full]; ok && jc.ver == ref.ver {
 			have = append(have, known{full, jc.info})
 		} else {
-			wait = append(wait, unloaded{full, ref.key()})
+			wait = append(wait, unloaded{full, ref})
 		}
 	}
 	c.mu.Unlock()
@@ -421,7 +432,7 @@ func (c *Client) capsResources(bare string, features ...string) []string {
 		}
 	}
 	for _, w := range wait {
-		if inf, ok := c.capsLoad(w.key); ok && capsHasAll(inf, features) {
+		if inf, ok := c.capsLoad(bare, w.ref); ok && capsHasAll(inf, features) {
 			out = append(out, w.full)
 		}
 	}
@@ -447,8 +458,9 @@ func (c *Client) capsLacks(full, feature string) bool {
 	}
 	inf := jc.info
 	if !inJID || jc.ver != ref.ver {
+		bare, _, _ := strings.Cut(full, "/")
 		var found bool
-		if inf, found = c.capsLoad(ref.key()); !found {
+		if inf, found = c.capsLoad(bare, ref); !found {
 			return false
 		}
 	}
@@ -456,8 +468,9 @@ func (c *Client) capsLacks(full, feature string) bool {
 }
 
 func (c *Client) capsGet(ctx context.Context, sess *xmpp.Session, f jid.JID, ref capsRef) (disco.Info, error) {
-	key := ref.key()
-	if inf, ok := c.capsLoad(key); ok {
+	bare := f.Bare().String()
+	key := ref.key(bare)
+	if inf, ok := c.capsLoad(bare, ref); ok {
 		c.mu.Lock()
 		c.capsKnown[key] = true
 		c.mu.Unlock()
@@ -472,7 +485,7 @@ func (c *Client) capsGet(ctx context.Context, sess *xmpp.Session, f jid.JID, ref
 		c.log.Debug("caps reply ill-formed", "event", "caps_ill_formed", "jid", f, "err", err)
 	} else if inf.Hash(ref.hash.New()) != ref.ver {
 		c.log.Debug("caps hash mismatch", "event", "caps_mismatch", "jid", f)
-	} else if err := c.capsSave(key, inf); err != nil {
+	} else if err := c.capsSave(bare, ref, inf, time.Now()); err != nil {
 		c.log.Debug("caps store write failed", "event", "caps_store_failed", "err", err)
 	} else {
 		c.mu.Lock()
@@ -487,13 +500,16 @@ func (c *Client) capsGet(ctx context.Context, sess *xmpp.Session, f jid.JID, ref
 	return inf, nil
 }
 
-func (c *Client) capsLoad(key string) (inf disco.Info, ok bool) {
-	v, err := c.store.get([]byte(capsNS), []byte(key))
+func (c *Client) capsLoad(bare string, ref capsRef) (inf disco.Info, ok bool) {
+	v, err := c.store.get([]byte(capsNS), c.capsStoreKey(bare, ref))
 	if errors.Is(err, ErrNotFound) {
 		return disco.Info{}, false
 	}
+	if err == nil && len(v) < 8 {
+		err = fmt.Errorf("bisat: caps value too short: %d bytes", len(v))
+	}
 	if err == nil {
-		err = xml.Unmarshal(v, &inf)
+		err = xml.Unmarshal(v[8:], &inf)
 	}
 	if err != nil {
 		c.log.Debug("caps store read failed", "event", "caps_store_failed", "err", err)
@@ -502,10 +518,74 @@ func (c *Client) capsLoad(key string) (inf disco.Info, ok bool) {
 	return inf, true
 }
 
-func (c *Client) capsSave(key string, inf disco.Info) error {
-	v, err := xml.Marshal(inf)
+func (c *Client) capsSave(bare string, ref capsRef, inf disco.Info, at time.Time) error {
+	xv, err := xml.Marshal(inf)
 	if err != nil {
 		return err
 	}
-	return c.store.batch([]Op{{NS: []byte(capsNS), Key: []byte(key), Value: v}})
+	v := binary.BigEndian.AppendUint64(nil, uint64(at.UnixMilli()))
+	v = append(v, xv...)
+	key := c.capsStoreKey(bare, ref)
+
+	type aged struct {
+		key []byte
+		at  int64
+	}
+	var others []aged
+	jk := c.store.jidKey(bare)
+	for kv, err := range c.store.scanRange([]byte(capsNS), jk, prefixEnd(jk)) {
+		if err != nil {
+			return err
+		}
+		if bytes.Equal(kv.Key, key) {
+			continue
+		}
+		var at int64
+		if len(kv.Value) >= 8 {
+			at = int64(binary.BigEndian.Uint64(kv.Value[:8]))
+		}
+		others = append(others, aged{bytes.Clone(kv.Key), at})
+	}
+	slices.SortStableFunc(others, func(a, b aged) int { return cmp.Compare(a.at, b.at) })
+
+	ops := []Op{{NS: []byte(capsNS), Key: key, Value: v}}
+	n := len(others) - (capsPerJID - 1)
+	if n < 0 {
+		n = 0
+	}
+	evicted := others[:n]
+	for _, o := range evicted {
+		ops = append(ops, Op{NS: []byte(capsNS), Key: o.key, Delete: true})
+	}
+	if err := c.store.batch(ops); err != nil {
+		return err
+	}
+	if n > 0 {
+		c.mu.Lock()
+		for _, o := range evicted {
+			delete(c.capsKnown, bare+"\x00"+string(o.key[16:]))
+		}
+		c.mu.Unlock()
+		c.log.Debug("caps evicted", "event", "caps_evicted", "jid", bare, "n", n)
+	}
+	return nil
+}
+
+func (c *Client) dropOldCaps() {
+	var ops []Op
+	for kv, err := range c.store.s.Scan([]byte(oldCapsNS), nil, nil, false, 0) {
+		if err != nil {
+			c.log.Debug("old caps scan failed", "event", "caps_old_failed", "err", err)
+			return
+		}
+		ops = append(ops, Op{NS: []byte(oldCapsNS), Key: bytes.Clone(kv.Key), Delete: true})
+	}
+	if len(ops) == 0 {
+		return
+	}
+	if err := c.store.batch(ops); err != nil {
+		c.log.Debug("old caps delete failed", "event", "caps_old_failed", "err", err)
+		return
+	}
+	c.log.Debug("old caps deleted", "event", "caps_old_deleted", "n", len(ops))
 }

@@ -484,6 +484,9 @@ func TestXEP0280_LastSeenCarbonReceived(t *testing.T) {
 func TestMAM_LastSeenOldStampNoMoveBack(t *testing.T) {
 	t.Parallel()
 	r := newRecvTest(t, omemoV2, nil)
+	r.c.mu.Lock()
+	r.c.contacts[omemoBob] = "both"
+	r.c.mu.Unlock()
 	accountFeatures(r.c, history.NS, nsSID)
 	before := time.Now().Truncate(time.Millisecond)
 	feed(t, r.c, r.stanza(t, "m1", []byte(omemoTestBody)))

@@ -16,13 +16,14 @@ func init() {
 }
 
 type roomInviteEvent struct {
-	Room     string `json:"room"`
-	From     string `json:"from"`
-	Reason   string `json:"reason,omitempty"`
-	Password string `json:"password,omitempty"`
-	Direct   bool   `json:"direct"`
-	Continue bool   `json:"continue"`
-	Thread   string `json:"thread,omitempty"`
+	Room      string `json:"room"`
+	From      string `json:"from"`
+	Reason    string `json:"reason,omitempty"`
+	Password  string `json:"password,omitempty"`
+	Direct    bool   `json:"direct"`
+	Continue  bool   `json:"continue"`
+	Thread    string `json:"thread,omitempty"`
+	Unchecked bool   `json:"unchecked"`
 }
 
 func encodeRoomInvite(e bisat.Event) (string, any, bool) {
@@ -32,7 +33,7 @@ func encodeRoomInvite(e bisat.Event) (string, any, bool) {
 	}
 	return "roomInvite", roomInviteEvent{
 		Room: m.Room, From: m.From, Reason: m.Reason, Password: m.Password, Direct: m.Direct,
-		Continue: m.Continue, Thread: m.Thread,
+		Continue: m.Continue, Thread: m.Thread, Unchecked: m.Unchecked,
 	}, true
 }
 

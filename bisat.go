@@ -16,6 +16,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"os"
 	"runtime"
 	"slices"
 	"strconv"
@@ -57,6 +58,8 @@ const (
 )
 
 const dialTimeout = 12 * time.Second
+
+const handshakeTimeout = 90 * time.Second
 
 const proxyDialTimeout = 90 * time.Second
 
@@ -130,11 +133,13 @@ type Client struct {
 	capsVer          string
 	httpCfg          *http.Client
 
-	pingInterval time.Duration
-	pingTimeout  time.Duration
-	firstCatchUp int
+	pingInterval  time.Duration
+	pingTimeout   time.Duration
+	handshakeWait time.Duration
+	firstCatchUp  int
 
-	retryDelay func(n int) time.Duration
+	retryDelay   func(n int) time.Duration
+	shortSession time.Duration
 
 	flushMu sync.Mutex
 
@@ -166,6 +171,8 @@ type Client struct {
 	outboxLast     int64
 	outboxMu       sync.Mutex
 	retry          *retryRun
+	upAt           time.Time
+	upN            int
 	removing       *removeRun
 	netDown        bool
 	listeners      []*listener
@@ -202,10 +209,10 @@ type Client struct {
 	omemoOwnLogged bool
 	omemoRemoved   atomic.Bool
 
-	omemoReplied   map[omemoAddr]bool
+	omemoReplied   map[string][]omemoAddr
 	omemoRefreshed map[string]bool
 	omemoFetches   map[string]*devFetch
-	omemoUnlisted  map[omemoAddr]bool
+	omemoUnlisted  map[string]bool
 	omemoWatched   map[string]bool
 
 	peerCaps      map[string]capsRef
@@ -225,6 +232,8 @@ type Client struct {
 	callGen  int
 
 	callsEnded map[string]time.Time
+
+	callRate map[string]callRateWin
 
 	callHeld     []heldPropose
 	callHoldGen  int
@@ -320,15 +329,16 @@ func newBase(j jid.JID, dc dialConfig, log *slog.Logger, trace io.Writer) (*Clie
 	}
 
 	c := &Client{
-		jid:       j,
-		local:     j,
-		dial:      dc.dial,
-		addr:      dc.addr,
-		proxy:     proxy,
-		directTLS: dc.directTLS,
-		tls:       cfg,
-		log:       log,
-		stall:     writeStall,
+		jid:           j,
+		local:         j,
+		dial:          dc.dial,
+		addr:          dc.addr,
+		proxy:         proxy,
+		directTLS:     dc.directTLS,
+		tls:           cfg,
+		log:           log,
+		stall:         writeStall,
+		handshakeWait: handshakeTimeout,
 	}
 	if c.log == nil {
 		c.log = slog.New(slog.DiscardHandler)
@@ -489,6 +499,7 @@ func New(cfg Config) (*Client, error) {
 	}
 	c.openFn = c.open
 	c.retryDelay = retryDelay
+	c.shortSession = shortSession
 	c.setCapsVer()
 
 	st, key := cfg.Store, cfg.StoreKey
@@ -505,6 +516,7 @@ func New(cfg Config) (*Client, error) {
 	if err := c.store.init(c.log); err != nil {
 		return nil, err
 	}
+	c.dropOldCaps()
 	if !c.off[FeatureOMEMO] {
 		if c.omemo, err = newOMEMOManager(omemoStore{s: c.store, log: c.log, lc: &sync.Map{}}, c.jid.Bare().String(), omemoBackends(), c.fetchBundle, time.Now()); err != nil {
 			return nil, fmt.Errorf("bisat: omemo: %w", err)
@@ -641,7 +653,7 @@ func (c *Client) connect(ctx context.Context, run *connectRun) error {
 		if caps, ok := data.(rawCaps); serverCaps && ok {
 
 			ref, reason := caps.ref()
-			c.capsSeen(sess.RemoteAddr().String(), ref, reason)
+			c.capsSeen(sess.RemoteAddr(), ref, reason)
 		}
 	}
 	c.log.Debug("server features", "event", "features", "pre_approval", c.preApproval, "csi", c.csi, "server_caps", serverCaps)
@@ -662,8 +674,8 @@ func (c *Client) connect(ctx context.Context, run *connectRun) error {
 	if !resumed {
 		c.omemoSynced = false
 		c.omemoOwnLogged = false
-		c.omemoReplied, c.omemoRefreshed, c.omemoFetches = map[omemoAddr]bool{}, map[string]bool{}, map[string]*devFetch{}
-		c.omemoUnlisted = map[omemoAddr]bool{}
+		c.omemoReplied, c.omemoRefreshed, c.omemoFetches = map[string][]omemoAddr{}, map[string]bool{}, map[string]*devFetch{}
+		c.omemoUnlisted = map[string]bool{}
 		c.omemoWatched = map[string]bool{}
 		c.mamLive = false
 		c.blocklistAsked = false
@@ -696,6 +708,10 @@ func (c *Client) connect(ctx context.Context, run *connectRun) error {
 		c.goSess("chat init", func(ctx context.Context) { c.chatInit(ctx, sess) })
 	}
 
+	c.upAt, c.upN = time.Now(), 0
+	if c.retry != nil {
+		c.upN = c.retry.n
+	}
 	c.stopRetry("connected")
 	c.changeState(StateChanged{State: StateConnected, Resumed: resumed})
 	return nil
@@ -771,6 +787,10 @@ func (c *Client) dialTLS(ctx context.Context, t target) (conn net.Conn, cfg *tls
 		return nil, nil, nil, nil, fmt.Errorf("bisat: dial: %w", err)
 	}
 	c.log.Debug("dial", args...)
+
+	if err := raw.SetReadDeadline(time.Now().Add(c.handshakeWait)); err != nil {
+		c.log.Debug("read deadline not set", "event", "handshake_deadline_failed", "err", err)
+	}
 
 	stop = context.AfterFunc(ctx, func() { raw.Close() })
 
@@ -885,6 +905,10 @@ func (c *Client) open(ctx context.Context, t target) (*xmpp.Session, error) {
 		}
 		return nil, err
 	}
+
+	if err := conn.SetReadDeadline(time.Time{}); err != nil {
+		c.log.Debug("read deadline not cleared", "event", "handshake_deadline_failed", "err", err)
+	}
 	return sess, nil
 }
 
@@ -926,7 +950,10 @@ func (c *Client) setup(ctx context.Context, sess *xmpp.Session) error {
 		c.nextSMGen()
 		c.mu.Unlock()
 		if _, ok := sess.Feature(xmpp.NSSM); ok {
-			if err := sess.EnableSM(ctx, sm); err != nil {
+			if err := sess.EnableSM(ctx, sm); errors.Is(err, os.ErrDeadlineExceeded) || errors.Is(err, xmpp.ErrSMEarlyLimit) {
+
+				return fmt.Errorf("bisat: enable sm: %w", err)
+			} else if err != nil {
 				c.log.Debug("session goes on without sm", "event", "sm_not_enabled", "err", err)
 			}
 		}
@@ -1613,11 +1640,6 @@ func (c *Client) message(local jid.JID, m *topMsgXML, ack func(to jid.JID, id st
 		c.receiveCarbon(local, m)
 		return
 	}
-	if m.Type == stanza.GroupChatMessage && c.roomInHold(m.From.Bare().String(), func() {
-		c.receiveChat(local, &m.msgXML, "live", time.Time{}, "", ack)
-	}) {
-		return
-	}
 	c.receiveChat(local, &m.msgXML, "live", time.Time{}, "", ack)
 }
 
@@ -1699,9 +1721,9 @@ func (c *Client) presence(local jid.JID, p *presenceXML) {
 			c.log.Debug("caps ignored", "event", "caps_ignored", "reason", "not_in_roster", "jid", from)
 		case p.Caps != nil:
 			ref, reason := p.Caps.ref()
-			if c.capsSeen(from, ref, reason) && c.sess != nil {
+			if c.capsSeen(p.From, ref, reason) && c.sess != nil {
 				c.log.Debug("caps fetch", "event", "caps_fetch", "jid", from)
-				c.capsFetching[ref.key()] = true
+				c.capsFetching[ref.key(p.From.Bare().String())] = true
 				go c.capsFetch(c.sessCtx, c.sess, p.From, ref)
 			}
 		}

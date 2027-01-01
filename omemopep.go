@@ -212,11 +212,29 @@ func (c *Client) watchDevices(bare string) {
 	})
 }
 
+func (c *Client) devicePushAllowed(bare string) bool {
+	if bare == c.omemo.bare {
+		return true
+	}
+	c.mu.Lock()
+	_, inRoster := c.contacts[bare]
+	watched := c.omemoWatched[bare]
+	c.mu.Unlock()
+	if inRoster || watched {
+		return true
+	}
+	return c.roomPeer(bare)
+}
+
 func (c *Client) deviceListHandler(be omemoBackend) pepHandler {
 	return func(e pepEvent) {
 		if c.omemoRemoved.Load() {
 
 			c.log.Debug("omemo device list push dropped", "event", "omemo_push_dropped", "reason", "removed")
+			return
+		}
+		if !c.devicePushAllowed(e.From) {
+			c.log.Debug("omemo device list push dropped", "event", "omemo_push_dropped", "jk", c.omemo.st.logJK(e.From), "reason", "stranger")
 			return
 		}
 		var l []omemo.ListedDevice

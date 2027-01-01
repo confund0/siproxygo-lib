@@ -8,12 +8,14 @@ import (
 	"crypto/sha256"
 	"encoding/xml"
 	"errors"
+	"log/slog"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/confund0/siproxygo-lib/internal/xmpp/crypto"
+	"github.com/confund0/siproxygo-lib/internal/xmpp/file"
 )
 
 func TestXEP0066_4_DiscoFeature(t *testing.T) {
@@ -445,5 +447,19 @@ func TestXEP0447_SendRoomMessage(t *testing.T) {
 	names := childNames(msgChildren(t, <-srv.msgs))
 	if !slices.Contains(names, nsSFS+" file-sharing") {
 		t.Fatalf("children %q, want a file-sharing", names)
+	}
+}
+
+func TestSec_Files_PeerNameCleaned(t *testing.T) {
+	m := &msgXML{FileSharing: []fileSharingXML{{Meta: file.Meta{Name: "../../etc/evil\u202etxt.exe\n"}}}}
+	files, _ := sharedFiles(slog.New(slog.DiscardHandler), m)
+	if len(files) != 1 || files[0].Name != "eviltxt.exe" {
+		t.Fatalf("sfs name %+v, want eviltxt.exe", files)
+	}
+	if got := aesgcmFileName("https://upload.example/a/%2E%2E%2Fevil%0A.txt"); got != "evil.txt" {
+		t.Fatalf("aesgcm name %q, want evil.txt", got)
+	}
+	if got := aesgcmFileName("https://upload.example/"); got != "" {
+		t.Fatalf("aesgcm name %q, want none", got)
 	}
 }

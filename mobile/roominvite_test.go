@@ -23,7 +23,7 @@ func newRoomInviteTestClient(t *testing.T) (*Client, *fakeListener) {
 func TestEncodeRoomInvite(t *testing.T) {
 	kind, payload, ok := encodeRoomInvite(bisat.RoomInvite{
 		Room: "room@conf.localhost", From: "bob@localhost", Reason: "join us",
-		Password: "secret", Direct: true, Continue: true, Thread: "thread-1",
+		Password: "secret", Direct: true, Continue: true, Thread: "thread-1", Unchecked: true,
 	})
 	if !ok || kind != "roomInvite" {
 		t.Fatalf("kind = %q, ok = %v, want roomInvite, true", kind, ok)
@@ -38,7 +38,7 @@ func TestEncodeRoomInvite(t *testing.T) {
 	}
 	if got.Room != "room@conf.localhost" || got.From != "bob@localhost" ||
 		got.Reason != "join us" || got.Password != "secret" || !got.Direct ||
-		!got.Continue || got.Thread != "thread-1" {
+		!got.Continue || got.Thread != "thread-1" || !got.Unchecked {
 		t.Fatalf("got %+v", got)
 	}
 }

@@ -289,7 +289,7 @@ func negotiateSession(ctx context.Context, location, origin jid.JID, rw io.ReadW
 	}
 	s.out.ctxMutex = make(ctxMutex, 1)
 	s.in.Locker = &sync.Mutex{}
-	s.in.d = xml.NewDecoder(s.conn)
+	s.in.d = intstream.NewDecoder(s.conn)
 	s.out.e = xml.NewEncoder(s.conn)
 	s.in.ctx, s.in.cancel = context.WithCancel(context.Background())
 
@@ -327,7 +327,7 @@ func negotiateSession(ctx context.Context, location, origin jid.JID, rw io.ReadW
 			if tc, ok := s.conn.(tlsConn); ok {
 				s.connState = tc.ConnectionState
 			}
-			s.in.d = xml.NewDecoder(s.conn)
+			s.in.d = intstream.NewDecoder(s.conn)
 			s.out.e = xml.NewEncoder(s.conn)
 		}
 		s.state |= mask

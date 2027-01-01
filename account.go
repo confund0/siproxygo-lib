@@ -45,6 +45,8 @@ func (c *Client) ChangePassword(ctx context.Context, newPassword string) error {
 	c.password = newPassword
 	c.mu.Unlock()
 	c.log.Debug("password changed", "event", "password_changed")
+
+	c.deleteFASTToken("password_changed")
 	return nil
 }
 

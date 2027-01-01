@@ -167,6 +167,22 @@ func smEnabled(t *testing.T, sm *xmpp.SM, enabled string, reply func(xml.StartEl
 	return s, p, ours
 }
 
+func smEnabledErr(t *testing.T, sm *xmpp.SM, enabled string, reply func(xml.StartElement) string) (*xmpp.Session, *smPeer, net.Conn, error) {
+	t.Helper()
+	ours, p := newSMPeer(t, "", func(start xml.StartElement) string {
+		if start.Name.Local == "enable" {
+			return enabled
+		}
+		if reply != nil {
+			return reply(start)
+		}
+		return ""
+	})
+	s := xmpptest.NewClientSession(0, smOrigin, jid.MustParse("example.net"), ours)
+	err := s.EnableSM(smCtx(t), sm)
+	return s, p, ours, err
+}
+
 func smServe(t *testing.T, s *xmpp.Session, ours net.Conn) {
 	done := make(chan struct{})
 	go func() {
@@ -994,5 +1010,33 @@ func TestSM_OnRequestNoInlineAck(t *testing.T) {
 	}
 	if h := smAttr(p.expect(t, "a"), "h"); h != "1" {
 		t.Errorf("want h=1, got %q", h)
+	}
+}
+
+func TestSec_SM_EarlyStanzasAtCap(t *testing.T) {
+	sm := xmpp.NewSM(xmpp.SMState{})
+	early := strings.Repeat(`<presence xmlns='jabber:client' from='b@example.net/r'/>`, 500)
+	_, _, _, err := smEnabledErr(t, sm, early+`<enabled xmlns='urn:xmpp:sm:3'/>`, nil)
+	if err != nil {
+		t.Fatalf("EnableSM: %v, want nil", err)
+	}
+}
+
+func TestSec_SM_EarlyStanzasOverCap(t *testing.T) {
+	sm := xmpp.NewSM(xmpp.SMState{})
+	early := strings.Repeat(`<presence xmlns='jabber:client' from='b@example.net/r'/>`, 501)
+	_, _, _, err := smEnabledErr(t, sm, early+`<enabled xmlns='urn:xmpp:sm:3'/>`, nil)
+	if !errors.Is(err, xmpp.ErrSMEarlyLimit) {
+		t.Fatalf("EnableSM err=%v, want ErrSMEarlyLimit", err)
+	}
+}
+
+func TestSec_SM_EarlyBytesOverCap(t *testing.T) {
+	sm := xmpp.NewSM(xmpp.SMState{})
+	body := strings.Repeat("a", 6<<20)
+	msg := `<message xmlns='jabber:client' from='b@example.net/r'><body>` + body + `</body></message>`
+	_, _, _, err := smEnabledErr(t, sm, msg+msg+`<enabled xmlns='urn:xmpp:sm:3'/>`, nil)
+	if !errors.Is(err, xmpp.ErrSMEarlyLimit) {
+		t.Fatalf("EnableSM err=%v, want ErrSMEarlyLimit", err)
 	}
 }

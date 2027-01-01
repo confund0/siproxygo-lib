@@ -19,6 +19,7 @@ func TestXEP0077_3_3_ChangePassword(t *testing.T) {
 	cfg := testConfig()
 	cfg.Logger = slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	c, peer, d := servedClient(t, cfg)
+	c.storeFASTToken(fastToken{Mechanism: "HT-SHA-256-NONE", Token: "oldtoken", Expiry: time.Now().Add(time.Hour)})
 	ch := async(func() (struct{}, error) { return struct{}{}, c.ChangePassword(context.Background(), "hunter2") })
 	q := readIQ(t, d, "jabber:iq:register")
 	if q.To != "example.net" {
@@ -38,14 +39,22 @@ func TestXEP0077_3_3_ChangePassword(t *testing.T) {
 	if pw != "hunter2" {
 		t.Fatalf("c.password = %q, want hunter2", pw)
 	}
-	if log := buf.String(); strings.Contains(log, "hunter2") || strings.Contains(log, "secret") {
-		t.Fatalf("log has a password: %s", log)
+	if _, ok := c.loadFASTToken(); ok {
+		t.Fatal("FAST token still stored after ChangePassword")
+	}
+	log := buf.String()
+	if strings.Contains(log, "hunter2") || strings.Contains(log, "secret") || strings.Contains(log, "oldtoken") {
+		t.Fatalf("log has a password or token: %s", log)
+	}
+	if !strings.Contains(log, "event=fast_token_deleted reason=password_changed") {
+		t.Fatalf("log has no token delete line: %s", log)
 	}
 }
 
 func TestXEP0077_3_3_ErrorKeepsPassword(t *testing.T) {
 	t.Parallel()
 	c, peer, d := servedClient(t, testConfig())
+	c.storeFASTToken(fastToken{Mechanism: "HT-SHA-256-NONE", Token: "oldtoken", Expiry: time.Now().Add(time.Hour)})
 	ch := async(func() (struct{}, error) { return struct{}{}, c.ChangePassword(context.Background(), "hunter2") })
 	q := readIQ(t, d, "jabber:iq:register")
 	replyIQ(t, peer, q, "error", `<error type="auth"><not-authorized xmlns="urn:ietf:params:xml:ns:xmpp-stanzas"/></error>`)
@@ -59,6 +68,9 @@ func TestXEP0077_3_3_ErrorKeepsPassword(t *testing.T) {
 	c.mu.Unlock()
 	if pw != "secret" {
 		t.Fatalf("c.password = %q, want unchanged", pw)
+	}
+	if _, ok := c.loadFASTToken(); !ok {
+		t.Fatal("FAST token deleted after a failed ChangePassword")
 	}
 }
 

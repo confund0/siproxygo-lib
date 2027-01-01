@@ -1209,6 +1209,9 @@ func TestXEP0384_6_EmptyAfterKeyExchange(t *testing.T) {
 	t.Parallel()
 	eachVersion(t, func(t *testing.T, v Version) {
 		r := newRecvTest(t, v, nil)
+		r.c.mu.Lock()
+		r.c.contacts[omemoBob] = "both"
+		r.c.mu.Unlock()
 		m1 := r.stanza(t, "m1", []byte(omemoTestBody))
 		m2 := r.stanza(t, "m2", []byte(omemoTestBody))
 		feed(t, r.c, m1)
@@ -1235,6 +1238,9 @@ func TestXEP0384_6_ResetSession(t *testing.T) {
 	t.Parallel()
 	eachVersion(t, func(t *testing.T, v Version) {
 		r := newRecvTest(t, v, nil)
+		r.c.mu.Lock()
+		r.c.contacts[omemoBob] = "both"
+		r.c.mu.Unlock()
 		feed(t, r.c, r.stanza(t, "m1", []byte(omemoTestBody)))
 		if _, err := r.bob.decrypt(r.readEmpty(t)); err != nil {
 			t.Fatal(err)
@@ -1292,6 +1298,9 @@ func TestOMEMO_ResetSessionFetchFails(t *testing.T) {
 	t.Parallel()
 	eachVersion(t, func(t *testing.T, v Version) {
 		r := newRecvTest(t, v, nil)
+		r.c.mu.Lock()
+		r.c.contacts[omemoBob] = "both"
+		r.c.mu.Unlock()
 		feed(t, r.c, r.stanza(t, "m1", []byte(omemoTestBody)))
 		if _, err := r.bob.decrypt(r.readEmpty(t)); err != nil {
 			t.Fatal(err)
@@ -1326,6 +1335,9 @@ func TestOMEMO_ResetSessionSendFails(t *testing.T) {
 	t.Parallel()
 	eachVersion(t, func(t *testing.T, v Version) {
 		r := newRecvTest(t, v, nil)
+		r.c.mu.Lock()
+		r.c.contacts[omemoBob] = "both"
+		r.c.mu.Unlock()
 		feed(t, r.c, r.stanza(t, "m1", []byte(omemoTestBody)))
 		if _, err := r.bob.decrypt(r.readEmpty(t)); err != nil {
 			t.Fatal(err)
@@ -1361,6 +1373,9 @@ func TestXEP0384_6_HeartbeatAt53(t *testing.T) {
 	t.Parallel()
 	eachVersion(t, func(t *testing.T, v Version) {
 		r := newRecvTest(t, v, nil)
+		r.c.mu.Lock()
+		r.c.contacts[omemoBob] = "both"
+		r.c.mu.Unlock()
 		feed(t, r.c, r.stanza(t, "kex", []byte(omemoTestBody)))
 		if _, err := r.bob.decrypt(r.readEmpty(t)); err != nil {
 			t.Fatal(err)
@@ -1385,6 +1400,9 @@ func TestXEP0384_6_HeartbeatAt53(t *testing.T) {
 func TestXEP0384_6_UnknownDeviceRefresh(t *testing.T) {
 	t.Parallel()
 	r := newRecvTest(t, omemoV2, nil)
+	r.c.mu.Lock()
+	r.c.contacts[omemoBob] = "both"
+	r.c.mu.Unlock()
 	if _, _, err := r.c.omemo.st.applyDeviceList(omemoBob, omemoV2, nil, 0); err != nil {
 		t.Fatal(err)
 	}
@@ -1429,6 +1447,9 @@ func TestOMEMO_LearnedAfterListRefresh(t *testing.T) {
 	cfg := testConfig()
 	cfg.TrustNewKey = func(Device) Trust { return TrustTrusted }
 	c, peer, d := netClient(t, n, cfg)
+	c.mu.Lock()
+	c.contacts[omemoBob] = "both"
+	c.mu.Unlock()
 	bob, _ := n.add(t, omemoBob, nil, 0)
 	meet(t, bob, omemoV2, c.omemo)
 	feed(t, c, peerStanza(t, bob, c.omemo.bare, c, "m1", []byte(omemoTestBody), omemoBob+"/x"))
@@ -1553,6 +1574,9 @@ func TestOMEMO_ReceiveBodyFromEnvelope(t *testing.T) {
 func TestXEP0380_3_2_NoNameAttr(t *testing.T) {
 	t.Parallel()
 	r := newRecvTest(t, omemoV2, nil)
+	r.c.mu.Lock()
+	r.c.contacts[omemoBob] = "both"
+	r.c.mu.Unlock()
 	meet(t, r.c.omemo, omemoV2, r.bob)
 
 	raw := strings.Replace(r.stanza(t, "m1", []byte(omemoTestBody)), `namespace=`, `name="X" namespace=`, 1)
@@ -1616,6 +1640,9 @@ func TestOMEMO_ResumeKeepsReplied(t *testing.T) {
 	smConnect(t, c, srv)
 	waitConnected(t, ch)
 	omemoReady(t, c, n)
+	c.mu.Lock()
+	c.contacts[omemoBob] = "from"
+	c.mu.Unlock()
 	bob, _ := n.add(t, omemoBob, nil, 0)
 	meet(t, bob, omemoV2, c.omemo)
 	list(t, c.omemo, omemoV2, bob)
@@ -1697,6 +1724,9 @@ func unlistedB(t *testing.T) (c *Client, peer net.Conn, d *xml.Decoder, bobA, bo
 	cfg := testConfig()
 	cfg.TrustNewKey = func(Device) Trust { return TrustTrusted }
 	c, peer, d = netClient(t, n, cfg)
+	c.mu.Lock()
+	c.contacts[omemoBob] = "both"
+	c.mu.Unlock()
 	bobA, _ = n.add(t, omemoBob, nil, 0)
 	bobB, _ = n.add(t, omemoBob, nil, 0)
 	meet(t, c.omemo, omemoV2, bobA)

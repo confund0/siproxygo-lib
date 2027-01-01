@@ -1121,6 +1121,28 @@ func (m *omemoManager) noteSeen(bare string, rid uint32, t time.Time) {
 		logSeen("memory", nil)
 		return
 	}
+
+	devs, derr := m.st.devices(bare)
+	if derr != nil {
+		m.log.Debug("omemo seen devices not read", "event", "omemo_seen_devices_failed", "jk", m.st.logJK(bare), "err", derr)
+	} else {
+		have := make(map[uint32]bool, len(devs))
+		for _, d := range devs {
+			have[d.ID] = true
+		}
+		for id := range snap {
+			if !have[id] {
+				delete(snap, id)
+			}
+		}
+		m.mu.Lock()
+		for id := range byDev {
+			if !have[id] {
+				delete(byDev, id)
+			}
+		}
+		m.mu.Unlock()
+	}
 	if err := m.st.s.batch([]Op{m.st.seenOp(bare, snap)}); err != nil {
 		logSeen("store_failed", err)
 		return

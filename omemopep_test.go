@@ -65,6 +65,9 @@ func newSyncClient(t *testing.T, bes ...omemoBackend) *syncClient {
 	cfg.Logger = slog.New(slog.NewTextHandler(s.log, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	s.c, s.peer, s.d = servedClient(t, cfg)
 	s.c.omemo.backends = bes
+	s.c.mu.Lock()
+	s.c.contacts[omemoBob] = "none"
+	s.c.mu.Unlock()
 	s.ch = ch
 	return s
 }
@@ -349,6 +352,7 @@ func kickClient(t *testing.T) (*Client, <-chan Event, chan struct{}) {
 	kick := make(chan struct{}, 1)
 	c.mu.Lock()
 	c.omemoKick = kick
+	c.contacts[omemoBob] = "none"
 	c.mu.Unlock()
 	return c, ch, kick
 }
@@ -639,6 +643,9 @@ func TestOMEMO_SyncSameBundleNoPublish(t *testing.T) {
 func TestOMEMO_DeviceListEventPeer(t *testing.T) {
 	t.Parallel()
 	c, ch := handlerClient(t)
+	c.mu.Lock()
+	c.contacts[omemoBob] = "none"
+	c.mu.Unlock()
 	feed(t, c, listEvent(t, omemo2{}, "bob@example.net", omemo.ListedDevice{ID: 6}, omemo.ListedDevice{ID: 5, Label: "l"}))
 	want := DevicesChanged{JID: "bob@example.net", Devices: []Device{{JID: "bob@example.net", ID: 5, Active: true}, {JID: "bob@example.net", ID: 6, Active: true}}}
 	if got := waitEvent(t, ch); !reflect.DeepEqual(got, want) {
@@ -669,6 +676,9 @@ func TestOMEMO_DeviceListRetractIsEmpty(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			c, ch := handlerClient(t)
+			c.mu.Lock()
+			c.contacts[omemoBob] = "none"
+			c.mu.Unlock()
 			feed(t, c, listEvent(t, omemo2{}, "bob@example.net", omemo.ListedDevice{ID: 5}))
 			waitEvent(t, ch)
 			feed(t, c, pepMsg("bob@example.net", ev))
@@ -1583,6 +1593,9 @@ func TestXEP0384v03_4_2_DeviceListCached(t *testing.T) {
 	t.Parallel()
 	c, ch := handlerClient(t)
 	const bob = "bob@example.net"
+	c.mu.Lock()
+	c.contacts[bob] = "none"
+	c.mu.Unlock()
 	feed(t, c, listEvent(t, axolotl{}, bob, omemo.ListedDevice{ID: 5}, omemo.ListedDevice{ID: 6}))
 	want := DevicesChanged{JID: bob, Devices: []Device{{JID: bob, ID: 5, Active: true}, {JID: bob, ID: 6, Active: true}}}
 	if got := waitEvent(t, ch); !reflect.DeepEqual(got, want) {
@@ -2182,6 +2195,9 @@ func TestXEP0384_5_3_1_LabelShown(t *testing.T) {
 	t.Parallel()
 	c, ch := handlerClient(t)
 	bare := "bob@example.net"
+	c.mu.Lock()
+	c.contacts[bare] = "none"
+	c.mu.Unlock()
 	ik, curve := knownPeer(t, c, ch, bare, 5)
 
 	label := "Kaidan on Phone"
@@ -2204,6 +2220,9 @@ func TestXEP0384_5_3_1_LabelNoSig(t *testing.T) {
 	t.Parallel()
 	c, ch := handlerClient(t)
 	bare := "bob@example.net"
+	c.mu.Lock()
+	c.contacts[bare] = "none"
+	c.mu.Unlock()
 	_, curve := knownPeer(t, c, ch, bare, 5)
 
 	feed(t, c, listEvent(t, omemo2{}, bare, omemo.ListedDevice{ID: 5, Label: "Kaidan on Phone"}))
@@ -2238,6 +2257,9 @@ func TestXEP0384_5_3_1_LabelBadSig(t *testing.T) {
 			t.Parallel()
 			c, ch := handlerClient(t)
 			bare := "bob@example.net"
+			c.mu.Lock()
+			c.contacts[bare] = "none"
+			c.mu.Unlock()
 			unlock := c.omemo.lockBares(bare)
 			curve, err := omemo.CurveIdentity(ik.Public())
 			if err != nil {
@@ -2263,6 +2285,9 @@ func TestXEP0384_5_3_1_LabelKeyLater(t *testing.T) {
 	t.Parallel()
 	c, ch := handlerClient(t)
 	bare := "bob@example.net"
+	c.mu.Lock()
+	c.contacts[bare] = "none"
+	c.mu.Unlock()
 	ik, err := omemo.NewIdentityKey()
 	if err != nil {
 		t.Fatal(err)
@@ -2297,6 +2322,9 @@ func TestXEP0384_5_3_1_LabelChanged(t *testing.T) {
 	t.Parallel()
 	c, ch := handlerClient(t)
 	bare := "bob@example.net"
+	c.mu.Lock()
+	c.contacts[bare] = "none"
+	c.mu.Unlock()
 	ik, curve := knownPeer(t, c, ch, bare, 5)
 	fp := mustFingerprint(t, curve)
 
@@ -2322,6 +2350,9 @@ func TestXEP0384_5_3_1_LabelChanged(t *testing.T) {
 func TestXEP0384_5_3_1_LabelNoReverify(t *testing.T) {
 	c, ch := handlerClient(t)
 	bare := "bob@example.net"
+	c.mu.Lock()
+	c.contacts[bare] = "none"
+	c.mu.Unlock()
 	ik, _ := knownPeer(t, c, ch, bare, 5)
 	label := "Kaidan on Phone"
 	sig := omemo.SignLabel(ik, label)
@@ -2348,6 +2379,9 @@ func TestXEP0384_5_3_1_LabelWriteNoEvent(t *testing.T) {
 	t.Parallel()
 	c, ch := handlerClient(t)
 	bare := "bob@example.net"
+	c.mu.Lock()
+	c.contacts[bare] = "none"
+	c.mu.Unlock()
 	ik, err := omemo.NewIdentityKey()
 	if err != nil {
 		t.Fatal(err)
@@ -2388,6 +2422,9 @@ func TestXEP0384_5_3_1_LabelBadSigNoEvent(t *testing.T) {
 	t.Parallel()
 	c, ch := handlerClient(t)
 	bare := "bob@example.net"
+	c.mu.Lock()
+	c.contacts[bare] = "none"
+	c.mu.Unlock()
 	knownPeer(t, c, ch, bare, 5)
 
 	feed(t, c, listEvent(t, omemo2{}, bare, omemo.ListedDevice{ID: 5}))

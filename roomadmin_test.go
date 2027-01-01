@@ -277,6 +277,9 @@ func TestXEP0045_10_2_SetRoomConfig(t *testing.T) {
 	replyIQ(t, peer, readIQ(t, d, "http://jabber.org/protocol/muc#owner"), "result", configForm)
 	if _, err := wait(t, bres); !errors.Is(err, ErrInvalidArgument) {
 		t.Fatalf("bad boolean: err %v, want ErrInvalidArgument", err)
+	} else if strings.Contains(err.Error(), "yes") {
+
+		t.Fatalf("bad boolean: err %q quotes the value", err)
 	}
 }
 

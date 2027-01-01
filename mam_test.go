@@ -1108,7 +1108,7 @@ func TestMAM_OwnOMEMONoDecryptFailed(t *testing.T) {
 
 func TestMAM_PageOffReadLoop(t *testing.T) {
 	t.Parallel()
-	const n = 50
+	const n = mamPageSize
 	st := &hookStore{Store: NewMemStore()}
 	var count atomic.Int32
 	r := newRecvTest(t, omemoV2, func(cfg *Config) {
@@ -1273,6 +1273,9 @@ func gatedRecvTest(t *testing.T, bare string) (r *recvTest, release func()) {
 		}
 	})
 	t.Cleanup(release)
+	r.c.mu.Lock()
+	r.c.contacts[bare] = "both"
+	r.c.mu.Unlock()
 	accountFeatures(r.c, history.NS, nsSID)
 	setRec(t, r.c, mamRec{Top: "r0"})
 	return r, release
@@ -1316,6 +1319,9 @@ func TestMAM_KEXFromCatchUpHidden(t *testing.T) {
 	}
 
 	r = newRecvTest(t, v, nil)
+	r.c.mu.Lock()
+	r.c.contacts[omemoBob] = "both"
+	r.c.mu.Unlock()
 	accountFeatures(r.c, history.NS, nsSID)
 	setRec(t, r.c, mamRec{Top: "r0"})
 	done = runCatchup(r.c, false)
@@ -1337,6 +1343,9 @@ func TestMAM_LiveKEXDuringCatchUp(t *testing.T) {
 	const carolBare = "carol@example.net"
 	r, release := gatedRecvTest(t, omemoBob)
 	v := omemoV2
+	r.c.mu.Lock()
+	r.c.contacts[carolBare] = "both"
+	r.c.mu.Unlock()
 	carol, _ := r.n.add(t, carolBare, nil, 0)
 	meet(t, carol, v, r.c.omemo)
 	list(t, r.c.omemo, v, carol)
@@ -1420,4 +1429,63 @@ func TestMAM_AccountGroupchatDropped(t *testing.T) {
 	waitDone(t, done)
 	noMsg(t, m.ch)
 	wantLog(t, m.log, "event=mam_result_dropped reason=groupchat")
+}
+
+func TestSec_MAM_ResultsPastLimitDropped(t *testing.T) {
+	t.Parallel()
+	m := newMAMTest(t, nil)
+	setRec(t, m.c, mamRec{Top: "r0", TopTime: minute(0)})
+	done := runCatchup(m.c, true)
+	q := readMAM(t, m.d)
+	if q.Max != "20" {
+		t.Fatalf("query max %q, want 20", q.Max)
+	}
+	var rs []mamRes
+	for i := 1; i <= 25; i++ {
+		rs = append(rs, res(fmt.Sprintf("r%d", i), i))
+	}
+	answer(t, m.peer, q, rs, true)
+	var want []string
+	for i := 1; i <= 20; i++ {
+		want = append(want, fmt.Sprintf("r%d", i))
+	}
+	if got := bodies(t, m.ch, 20); got != strings.Join(want, " ") {
+		t.Fatalf("bodies %q, want %s", got, strings.Join(want, " "))
+	}
+	waitDone(t, done)
+	wantLog(t, m.log, "event=mam_results_dropped reason=limit n=5")
+	e := nextEvent[CatchUpEnded](t, m.ch)
+	if !e.Complete {
+		t.Fatalf("got Complete %v, want true", e.Complete)
+	}
+	noEvent(t, m.ch)
+}
+
+func TestSec_MAM_ResultsAtLimitKept(t *testing.T) {
+	t.Parallel()
+	m := newMAMTest(t, nil)
+	setRec(t, m.c, mamRec{Top: "r0", TopTime: minute(0)})
+	done := runCatchup(m.c, true)
+	q := readMAM(t, m.d)
+	var rs []mamRes
+	for i := 1; i <= 20; i++ {
+		rs = append(rs, res(fmt.Sprintf("r%d", i), i))
+	}
+	answer(t, m.peer, q, rs, true)
+	var want []string
+	for i := 1; i <= 20; i++ {
+		want = append(want, fmt.Sprintf("r%d", i))
+	}
+	if got := bodies(t, m.ch, 20); got != strings.Join(want, " ") {
+		t.Fatalf("bodies %q, want %s", got, strings.Join(want, " "))
+	}
+	waitDone(t, done)
+	e := nextEvent[CatchUpEnded](t, m.ch)
+	if !e.Complete {
+		t.Fatalf("got Complete %v, want true", e.Complete)
+	}
+	if strings.Contains(m.log.String(), "mam_results_dropped") {
+		t.Fatalf("log has mam_results_dropped:\n%s", m.log)
+	}
+	noEvent(t, m.ch)
 }

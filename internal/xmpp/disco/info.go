@@ -8,11 +8,13 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"hash"
 	"io"
 	"slices"
 	"sort"
+	"strings"
 
 	"github.com/confund0/siproxygo-lib/internal/xmpp"
 	"github.com/confund0/siproxygo-lib/internal/xmpp/disco/info"
@@ -173,38 +175,73 @@ func (i Info) AppendHash(dst []byte, h hash.Hash) []byte {
 func (i Info) CapsCheck() error {
 	type identKey struct{ category, typ, lang, name string }
 	idents := make(map[identKey]bool)
+	if len(i.Identity) == 0 {
+
+		return fmt.Errorf("disco: no identity")
+	}
 	for _, id := range i.Identity {
+		if strings.ContainsRune(id.Category, '<') || strings.ContainsRune(id.Type, '<') ||
+			strings.ContainsRune(id.Lang, '<') || strings.ContainsRune(id.Name, '<') {
+			return fmt.Errorf("disco: '<' in an identity")
+		}
+		if !identToken(id.Category) || !identToken(id.Type) || (id.Lang != "" && !identToken(id.Lang)) {
+			return fmt.Errorf("disco: bad identity category, type or lang")
+		}
 		k := identKey{id.Category, id.Type, id.Lang, id.Name}
 		if idents[k] {
-			return fmt.Errorf("disco: identity %s/%s twice", id.Category, id.Type)
+			return errors.New("disco: an identity twice")
 		}
 		idents[k] = true
 	}
 	features := make(map[string]bool)
 	for _, f := range i.Features {
+		if strings.ContainsRune(f.Var, '<') {
+			return fmt.Errorf("disco: '<' in a feature")
+		}
 		if features[f.Var] {
-			return fmt.Errorf("disco: feature %s twice", f.Var)
+			return errors.New("disco: a feature twice")
 		}
 		features[f.Var] = true
 	}
 	formTypes := make(map[string]bool)
 	for k := range i.Form {
 		var vals []string
+		var ltErr error
+		fields := 0
 		i.Form[k].ForFields(func(f form.FieldData) {
-			if vals == nil && f.Var == "FORM_TYPE" && f.Type == form.TypeHidden && len(f.Raw) > 0 {
-				vals = f.Raw
+			if f.Var == "FORM_TYPE" {
+				if f.Type == form.TypeHidden && vals == nil && len(f.Raw) > 0 {
+					vals = f.Raw
+				}
+			} else {
+				fields++
+				if strings.ContainsRune(f.Var, '<') {
+					ltErr = fmt.Errorf("disco: '<' in a form")
+				}
+			}
+			for _, v := range f.Raw {
+				if strings.ContainsRune(v, '<') {
+					ltErr = fmt.Errorf("disco: '<' in a form")
+				}
 			}
 		})
 		if vals == nil {
 			continue
 		}
+		if ltErr != nil {
+			return ltErr
+		}
+		if fields == 0 {
+
+			return fmt.Errorf("disco: form with only a FORM_TYPE")
+		}
 		for _, v := range vals[1:] {
 			if v != vals[0] {
-				return fmt.Errorf("disco: FORM_TYPE with values %s and %s", vals[0], v)
+				return errors.New("disco: a FORM_TYPE with two values")
 			}
 		}
 		if formTypes[vals[0]] {
-			return fmt.Errorf("disco: FORM_TYPE %s twice", vals[0])
+			return errors.New("disco: a FORM_TYPE twice")
 		}
 		formTypes[vals[0]] = true
 	}
@@ -260,4 +297,16 @@ func CollectInfo(m *mux.ServeMux, node string) (*Info, error) {
 		return nil, err
 	}
 	return &ret, nil
+}
+
+func identToken(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-') {
+			return false
+		}
+	}
+	return true
 }

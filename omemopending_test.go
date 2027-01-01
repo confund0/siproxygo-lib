@@ -23,7 +23,7 @@ func killedClient(t *testing.T, st Store, key []byte, gateID string) *recvTest {
 	t.Helper()
 	gate := make(chan struct{})
 	t.Cleanup(func() { close(gate) })
-	return newRecvTest(t, omemoV2, func(cfg *Config) {
+	r := newRecvTest(t, omemoV2, func(cfg *Config) {
 		cfg.Store, cfg.StoreKey = st, key
 		next := cfg.OnEvent
 		cfg.OnEvent = func(e Event) {
@@ -33,6 +33,10 @@ func killedClient(t *testing.T, st Store, key []byte, gateID string) *recvTest {
 			next(e)
 		}
 	})
+	r.c.mu.Lock()
+	r.c.contacts[omemoBob] = "both"
+	r.c.mu.Unlock()
+	return r
 }
 
 func replayOnNewClient(t *testing.T, r *recvTest, st Store, key []byte, raw string) ([]Event, string) {
@@ -193,6 +197,9 @@ func TestOMEMOPending_EmptyNoCopy(t *testing.T) {
 	t.Parallel()
 	st, key := NewMemStore(), bytes.Repeat([]byte{7}, 32)
 	r := newRecvTest(t, omemoV2, func(cfg *Config) { cfg.Store, cfg.StoreKey = st, key })
+	r.c.mu.Lock()
+	r.c.contacts[omemoBob] = "both"
+	r.c.mu.Unlock()
 	feed(t, r.c, r.stanza(t, "m1", []byte(omemoTestBody)))
 	if _, err := r.bob.decrypt(r.readEmpty(t)); err != nil {
 		t.Fatal(err)

@@ -934,6 +934,9 @@ func TestXEP0391_3_FileOfferEndedErr(t *testing.T) {
 func TestXEP0391_3_KeyExchangeReply(t *testing.T) {
 	t.Parallel()
 	p := newCallPeer(t)
+	p.c.mu.Lock()
+	p.c.contacts[omemoBob] = "both"
+	p.c.mu.Unlock()
 	n := newOMEMONet()
 	addToNet(t, n, p.c)
 	m, _ := n.add(t, omemoBob, nil, 0)

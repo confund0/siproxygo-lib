@@ -57,8 +57,8 @@ func serveOn(c *Client, sess *xmpp.Session) {
 	c.sess, c.serveDone, c.state = sess, done, StateConnected
 	c.sessCtx, c.sessStop = context.WithCancel(context.Background())
 	c.sessWake = make(chan struct{}, 1)
-	c.omemoReplied, c.omemoRefreshed, c.omemoFetches = map[omemoAddr]bool{}, map[string]bool{}, map[string]*devFetch{}
-	c.omemoUnlisted = map[omemoAddr]bool{}
+	c.omemoReplied, c.omemoRefreshed, c.omemoFetches = map[string][]omemoAddr{}, map[string]bool{}, map[string]*devFetch{}
+	c.omemoUnlisted = map[string]bool{}
 	c.omemoWatched = map[string]bool{}
 
 	c.retryDelay = func(int) time.Duration { return time.Hour }

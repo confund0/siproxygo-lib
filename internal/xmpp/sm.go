@@ -16,6 +16,7 @@ import (
 
 	"github.com/confund0/siproxygo-lib/internal/xmpp/internal/attr"
 	"github.com/confund0/siproxygo-lib/internal/xmpp/internal/decl"
+	intstream "github.com/confund0/siproxygo-lib/internal/xmpp/internal/stream"
 	"github.com/confund0/siproxygo-lib/internal/xmpp/jid"
 	"github.com/confund0/siproxygo-lib/internal/xmpp/stanza"
 	"mellium.im/xmlstream"
@@ -24,6 +25,12 @@ import (
 const NSSM = "urn:xmpp:sm:3"
 
 var errSMOff = errors.New("xmpp: sm: not enabled on this stream")
+
+var ErrSMEarlyLimit = errors.New("xmpp: sm: too many stanzas before the enable answer")
+
+const smEarlyMax = 500
+
+const smEarlyBytes = intstream.MaxElementBytes
 
 type smQueuedKey struct{}
 
@@ -366,6 +373,31 @@ func (s *Session) smResend(ctx context.Context) error {
 	return s.SendAckRequest(ctx)
 }
 
+func tokenBytes(toks []xml.Token) int {
+	n := 0
+	for _, t := range toks {
+		n += 64
+		switch v := t.(type) {
+		case xml.StartElement:
+			n += len(v.Name.Local) + len(v.Name.Space)
+			for _, a := range v.Attr {
+				n += len(a.Name.Local) + len(a.Name.Space) + len(a.Value)
+			}
+		case xml.EndElement:
+			n += len(v.Name.Local) + len(v.Name.Space)
+		case xml.CharData:
+			n += len(v)
+		case xml.Comment:
+			n += len(v)
+		case xml.ProcInst:
+			n += len(v.Target) + len(v.Inst)
+		case xml.Directive:
+			n += len(v)
+		}
+	}
+	return n
+}
+
 func (s *Session) EnableSM(ctx context.Context, sm *SM) error {
 	r := s.TokenReader()
 	defer r.Close()
@@ -399,10 +431,17 @@ func (s *Session) EnableSM(ctx context.Context, sm *SM) error {
 	start, err := smNext(d)
 
 	var early []xml.TokenReader
+	var earlyStanzas, earlyBytes int
 	for err == nil && stanza.Is(start.Name, s.in.XMLNS) {
 		var toks []xml.Token
 		if toks, err = xmlstream.ReadAll(xmlstream.Wrap(xmlstream.Inner(d), start)); err != nil {
 			return err
+		}
+		earlyStanzas++
+		earlyBytes += tokenBytes(toks)
+		if earlyStanzas > smEarlyMax || earlyBytes > smEarlyBytes {
+			sm.log.Debug("too many stanzas before sm answer", "event", "sm_early_limit", "stanzas", earlyStanzas, "bytes", earlyBytes)
+			return ErrSMEarlyLimit
 		}
 		for _, t := range toks {
 			early = append(early, xmlstream.Token(t))

@@ -4,8 +4,10 @@ package bisat
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha1"
 	"encoding/xml"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -366,12 +368,12 @@ func TestXEP0115_8_4_PresenceWithoutCapsKeepsCaps(t *testing.T) {
 	wantBob(t, cachedInfo(t, c, "bob@example.net/x"))
 }
 
-func TestCaps_OneFetchPerVer(t *testing.T) {
+func TestSec_Caps_SameBareOneFetch(t *testing.T) {
 	t.Parallel()
 	c, peer, d := capsClient(t, testConfig())
 	ver := infoVer(t, peerInfo)
 	capsPresence(t, peer, "bob@example.net/x", "sha-1", ver)
-	capsPresence(t, peer, "carol@example.net/y", "sha-1", ver)
+	capsPresence(t, peer, "bob@example.net/y", "sha-1", ver)
 	q := readQuery(t, d)
 	serveSync(t, c, peer, d)
 	c.mu.Lock()
@@ -382,7 +384,7 @@ func TestCaps_OneFetchPerVer(t *testing.T) {
 	}
 	replyFrom(t, peer, q.To, q, peerInfo)
 	waitFor(t, "caps key", func() bool { return capsKeys(t, c) == 1 })
-	wantBob(t, cachedInfo(t, c, "carol@example.net/y"))
+	wantBob(t, cachedInfo(t, c, "bob@example.net/y"))
 }
 
 func TestCaps_UnavailableDropsCaps(t *testing.T) {
@@ -440,6 +442,82 @@ func TestXEP0115_5_4_MismatchOtherJIDQueried(t *testing.T) {
 		_, ok := c.jidInfo["carol@example.net/y"]
 		return ok
 	})
+}
+
+func TestSec_Caps_LtCollisionNotCached(t *testing.T) {
+	t.Parallel()
+	var buf logBuf
+	cfg := testConfig()
+	cfg.Logger = slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	c, peer, d := capsClient(t, cfg)
+	bad := `<identity category="client" type="pc" name="Bob"/><feature var="urn:example:a&lt;urn:example:f&lt;k&lt;v"/>`
+	ver := infoVer(t, peerInfo)
+	if got := infoVer(t, bad); got != ver {
+		t.Fatalf("no collision: bad=%s, peerInfo=%s", got, ver)
+	}
+
+	capsPresence(t, peer, "carol@example.net/y", "sha-1", ver)
+	replyFrom(t, peer, "carol@example.net/y", readQuery(t, d), bad)
+	waitFor(t, "JID info", func() bool {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		_, ok := c.jidInfo["carol@example.net/y"]
+		return ok && len(c.capsFetching) == 0
+	})
+	if n := capsKeys(t, c); n != 0 {
+		t.Fatalf("%d caps keys, want none for the spoofed reply", n)
+	}
+	if s := buf.String(); !strings.Contains(s, "event=caps_ill_formed") || strings.Contains(s, "urn:example:f") {
+		t.Fatalf("log %q, want caps_ill_formed and not the shifted factor", s)
+	}
+
+	capsPresence(t, peer, "bob@example.net/x", "sha-1", ver)
+	q := readQuery(t, d)
+	replyFrom(t, peer, "bob@example.net/x", q, peerInfo)
+	waitFor(t, "caps key", func() bool { return capsKeys(t, c) == 1 })
+	wantBob(t, cachedInfo(t, c, "bob@example.net/x"))
+}
+
+const victimInfo = `<identity category="client" type="phone" name="bisat"/>` +
+	`<feature var="http://jabber.org/protocol/caps"/><feature var="http://jabber.org/protocol/chatstates"/>` +
+	`<feature var="urn:xmpp:jingle:apps:file-transfer:5"/><feature var="urn:xmpp:receipts"/>` +
+	`<feature var="urn:xmpp:sce:1"/><feature var="urn:xmpp:sid:0"/><feature var="urn:xmpp:time"/>`
+
+const spoofInfo = `<identity category="client" type="phone" name="bisat"/>` +
+	`<feature var="http://jabber.org/protocol/caps"/><feature var="http://jabber.org/protocol/chatstates"/>` +
+	`<x xmlns="jabber:x:data" type="result">` +
+	`<field var="FORM_TYPE" type="hidden"><value>urn:xmpp:jingle:apps:file-transfer:5</value></field>` +
+	`<field var="urn:xmpp:receipts"/><field var="urn:xmpp:sce:1"/><field var="urn:xmpp:sid:0"/><field var="urn:xmpp:time"/>` +
+	`</x>`
+
+func TestSec_Caps_SuffixSpoofOwnFetch(t *testing.T) {
+	t.Parallel()
+	ver := infoVer(t, victimInfo)
+	if got := infoVer(t, spoofInfo); got != ver {
+		t.Fatalf("no collision: spoof=%s, victim=%s", got, ver)
+	}
+	c, peer, d := capsClient(t, testConfig())
+
+	capsPresence(t, peer, "carol@example.net/y", "sha-1", ver)
+	replyFrom(t, peer, "carol@example.net/y", readQuery(t, d), spoofInfo)
+	waitFor(t, "caps key", func() bool { return capsKeys(t, c) == 1 })
+
+	capsPresence(t, peer, "bob@example.net/x", "sha-1", ver)
+	q := readQuery(t, d)
+	if q.To != "bob@example.net/x" {
+		t.Fatalf("query to %q, want bob@example.net/x", q.To)
+	}
+	replyFrom(t, peer, "bob@example.net/x", q, victimInfo)
+	waitFor(t, "caps key", func() bool { return capsKeys(t, c) == 2 })
+
+	bob := cachedInfo(t, c, "bob@example.net/x")
+	if len(bob.Features) != 7 {
+		t.Fatalf("bob features %d, want 7", len(bob.Features))
+	}
+	carol := cachedInfo(t, c, "carol@example.net/y")
+	if len(carol.Features) != 2 {
+		t.Fatalf("carol features %d, want 2", len(carol.Features))
+	}
 }
 
 func TestCaps_NotInRosterIgnored(t *testing.T) {
@@ -574,7 +652,7 @@ func TestOMEMO_CapsHintAllResources(t *testing.T) {
 						v = "urn:example:a"
 					}
 					c.mu.Unlock()
-					if err := c.capsSave(ref.key(), feature(v)); err != nil {
+					if err := c.capsSave(bare, ref, feature(v), time.Now()); err != nil {
 						t.Fatal(err)
 					}
 					c.mu.Lock()
@@ -609,4 +687,103 @@ func TestOMEMO_CapsHintAllResources(t *testing.T) {
 			t.Fatal("capsAll = true after the unavailable presence")
 		}
 	})
+}
+
+func capsStoreKeys(t *testing.T, c *Client, bare string) int {
+	t.Helper()
+	jk := c.store.jidKey(bare)
+	n := 0
+	for _, err := range c.store.s.Scan([]byte(capsNS), jk, prefixEnd(jk), false, 0) {
+		if err != nil {
+			t.Fatal(err)
+		}
+		n++
+	}
+	return n
+}
+
+func TestSec_Caps_PerJIDCapEvictsOldest(t *testing.T) {
+	t.Parallel()
+	c, _ := handlerClient(t)
+	t0 := time.Now()
+
+	refCarol := capsRef{hash: crypto.SHA1, node: peerCapsNode, ver: "vc"}
+	if err := c.capsSave("carol@example.net", refCarol, disco.Info{}, t0); err != nil {
+		t.Fatal(err)
+	}
+
+	ref0 := capsRef{hash: crypto.SHA1, node: peerCapsNode, ver: "v0"}
+	for i := range 9 {
+		ref := capsRef{hash: crypto.SHA1, node: peerCapsNode, ver: fmt.Sprintf("v%d", i)}
+		if i == 8 {
+			c.mu.Lock()
+			c.capsKnown[ref0.key("bob@example.net")] = true
+			c.mu.Unlock()
+		}
+		if err := c.capsSave("bob@example.net", ref, disco.Info{}, t0.Add(time.Duration(i)*time.Second)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if n := capsStoreKeys(t, c, "bob@example.net"); n != capsPerJID {
+		t.Fatalf("%d caps keys for bob, want %d", n, capsPerJID)
+	}
+	if _, ok := c.capsLoad("bob@example.net", ref0); ok {
+		t.Fatal("v0 still in the store, want it evicted")
+	}
+	for i := 1; i <= 8; i++ {
+		ref := capsRef{hash: crypto.SHA1, node: peerCapsNode, ver: fmt.Sprintf("v%d", i)}
+		if _, ok := c.capsLoad("bob@example.net", ref); !ok {
+			t.Fatalf("%s missing, want it kept", ref.ver)
+		}
+	}
+	c.mu.Lock()
+	_, known := c.capsKnown[ref0.key("bob@example.net")]
+	c.mu.Unlock()
+	if known {
+		t.Fatal("capsKnown still has the evicted v0 key")
+	}
+	if _, ok := c.capsLoad("carol@example.net", refCarol); !ok {
+		t.Fatal("carol's entry is gone, want it kept")
+	}
+}
+
+func TestSec_Caps_OldKeyNotRead(t *testing.T) {
+	t.Parallel()
+	st := NewMemStore()
+	key := make([]byte, 32)
+	if _, err := rand.Read(key); err != nil {
+		t.Fatal(err)
+	}
+	sl, err := newSealer(st, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ver := infoVer(t, peerInfo)
+	oldKey := []byte(crypto.SHA1.String() + "\x00" + ver)
+	xv := `<query xmlns="` + disco.NSInfo + `">` + peerInfo + `</query>`
+	if err := sl.batch([]Op{{NS: []byte(oldCapsNS), Key: oldKey, Value: []byte(xv)}}); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := testConfig()
+	cfg.Store, cfg.StoreKey = st, key
+	c, peer, d := capsClient(t, cfg)
+
+	n := 0
+	for _, err := range c.store.s.Scan([]byte(oldCapsNS), nil, nil, false, 0) {
+		if err != nil {
+			t.Fatal(err)
+		}
+		n++
+	}
+	if n != 0 {
+		t.Fatalf("%d old caps keys after New, want none: the old ns must be deleted", n)
+	}
+
+	capsPresence(t, peer, "bob@example.net/x", "sha-1", ver)
+	q := readQuery(t, d)
+	if q.To != "bob@example.net/x" {
+		t.Fatalf("query to %q, want bob/x: a store hit would send none", q.To)
+	}
 }

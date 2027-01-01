@@ -192,7 +192,8 @@ func TestXEP0384_6_RoomKeyExchangeReplyDirect(t *testing.T) {
 	t.Parallel()
 	eachVersion(t, func(t *testing.T, v Version) {
 		r := newRecvTest(t, v, nil)
-		joinRoom(t, r.c, r.peer, r.d, r.ch)
+
+		joinRoom(t, r.c, r.peer, r.d, r.ch, "muc_nonanonymous")
 		bobJoins(t, r)
 		writeRaw(t, r.peer, peerRoomStanza(t, r.bob, r.c.omemo.bare, r.c, "m1", testRoom, "bob", []byte(omemoTestBody), omemoBob+"/x", testRoom, true))
 		if _, ok := nextMsg(t, r.ch).(MessageReceived); !ok {

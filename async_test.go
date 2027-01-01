@@ -1173,6 +1173,9 @@ func TestAsync_PEPNotBehindChat(t *testing.T) {
 	})
 	writePeer(t, r.peer, raw)
 	waitClosed(t, blocked, "blocked decrypt")
+	r.c.mu.Lock()
+	r.c.contacts["carol@example.net"] = "none"
+	r.c.mu.Unlock()
 	writePeer(t, r.peer, listEvent(t, omemo2{}, "carol@example.net", omemo.ListedDevice{ID: 7}))
 	for {
 		e := waitEvent(t, r.ch)
