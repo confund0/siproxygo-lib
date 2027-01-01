@@ -11,11 +11,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"strings"
 	"testing"
 
 	"github.com/confund0/siproxygo-lib/internal/xmpp/component"
 	"github.com/confund0/siproxygo-lib/internal/xmpp/jid"
+	"github.com/confund0/siproxygo-lib/internal/xmpp/stream"
 )
 
 const header = `<?xml version="1.0" encoding="UTF-8"?>`
@@ -123,5 +125,32 @@ func TestComponent(t *testing.T) {
 				t.Errorf("unexpected output:\nwant=%v,\n got=%v", tc.client, o)
 			}
 		})
+	}
+}
+
+func TestXEP0114_3_HostUnknownBeforeHandshake(t *testing.T) {
+	client, server := net.Pipe()
+	t.Cleanup(func() {
+		client.Close()
+		server.Close()
+	})
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		d := xml.NewDecoder(server)
+		if _, err := d.Token(); err != nil {
+			t.Errorf("fake server: read client header: %v", err)
+			return
+		}
+		fmt.Fprint(server, `<stream:stream xmlns='jabber:component:accept' xmlns:stream='http://etherx.jabber.org/streams' from='push.example' id='1234'><stream:error><host-unknown xmlns='urn:ietf:params:xml:ns:xmpp-streams'/></stream:error></stream:stream>`)
+		server.Close()
+	}()
+
+	addr := jid.MustParse("push.example")
+	_, err := component.NewSession(context.Background(), addr, []byte("secret"), client)
+	<-done
+	if !errors.Is(err, stream.HostUnknown) {
+		t.Fatalf("NewSession err = %v, want errors.Is stream.HostUnknown", err)
 	}
 }

@@ -134,7 +134,7 @@ func TestOMEMO_SameSenderTwoLanes(t *testing.T) {
 	meet(t, alice2, omemoV2, m)
 	meet(t, alice2, omemoV2, r.bob)
 	meet(t, alice2, omemoV2, carol)
-	if _, _, err := m.st.applyDeviceList(m.bare, omemoV2, listed(m.own.DeviceID, alice2.own.DeviceID)); err != nil {
+	if _, _, err := m.st.applyDeviceList(m.bare, omemoV2, listed(m.own.DeviceID, alice2.own.DeviceID), 0); err != nil {
 		t.Fatal(err)
 	}
 	raws := []string{sentCarbon(t, alice2, r.c, omemoBob, "s1"), sentCarbon(t, alice2, r.c, "carol@example.net", "s2")}

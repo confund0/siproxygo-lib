@@ -98,7 +98,11 @@ func (c *Client) applyDevices(v Version, bare string, l []omemo.ListedDevice) (b
 	own := m.ownDev().DeviceID
 	hasOwn := slices.ContainsFunc(l, func(d omemo.ListedDevice) bool { return d.ID == own })
 	unlock := m.lockBares(bare)
-	_, changed, err := m.st.applyDeviceList(bare, v, l)
+	capOwn := uint32(0)
+	if bare == m.bare {
+		capOwn = own
+	}
+	_, changed, err := m.st.applyDeviceList(bare, v, l, capOwn)
 	if changed {
 
 		m.mu.Lock()
@@ -295,6 +299,7 @@ type omemoWipeReq struct {
 	ctx    context.Context
 	done   chan error
 	remove bool
+	drop   []uint32
 }
 
 func (c *Client) omemoWorker(ctx context.Context, kick <-chan struct{}, wipe <-chan omemoWipeReq) {
@@ -310,12 +315,12 @@ func (c *Client) omemoWorker(ctx context.Context, kick <-chan struct{}, wipe <-c
 				c.log.Debug("omemo removed", "event", "omemo_removed_skip")
 				continue
 			}
-			c.omemoSync(ctx, published, false)
+			c.omemoSync(ctx, published, false, nil)
 		case <-tick.C:
 			if c.omemoRemoved.Load() {
 				continue
 			}
-			c.omemoSync(ctx, published, false)
+			c.omemoSync(ctx, published, false, nil)
 		case req := <-wipe:
 			rctx, cancel := context.WithCancel(ctx)
 			stop := context.AfterFunc(req.ctx, cancel)
@@ -326,7 +331,7 @@ func (c *Client) omemoWorker(ctx context.Context, kick <-chan struct{}, wipe <-c
 			case c.omemoRemoved.Load():
 				err = fmt.Errorf("omemo removed: %w", ErrNotAllowed)
 			default:
-				err = c.omemoSync(rctx, published, true)
+				err = c.omemoSync(rctx, published, req.drop == nil, req.drop)
 			}
 			stop()
 			cancel()
@@ -335,7 +340,7 @@ func (c *Client) omemoWorker(ctx context.Context, kick <-chan struct{}, wipe <-c
 	}
 }
 
-func (c *Client) omemoSync(ctx context.Context, published map[Version]omemo.Bundle, wipe bool) error {
+func (c *Client) omemoSync(ctx context.Context, published map[Version]omemo.Bundle, wipe bool, drop []uint32) error {
 	ctx, cancel := context.WithTimeout(ctx, omemoSyncTimeout)
 	defer cancel()
 	ok := false
@@ -365,7 +370,7 @@ func (c *Client) omemoSync(ctx context.Context, published map[Version]omemo.Bund
 	}()
 	for range omemoMaxSyncRuns {
 		c.log.Debug("omemo sync", "event", "omemo_sync_start")
-		clash, err := c.omemoSyncRun(ctx, published, wipe)
+		clash, err := c.omemoSyncRun(ctx, published, wipe, drop)
 		if err != nil {
 			c.log.Debug("omemo sync failed", "event", "omemo_sync_failed", "err", err)
 			return err
@@ -381,7 +386,7 @@ func (c *Client) omemoSync(ctx context.Context, published map[Version]omemo.Bund
 	return fmt.Errorf("bisat: omemo sync: device id clash after %d runs", omemoMaxSyncRuns)
 }
 
-func (c *Client) omemoSyncRun(ctx context.Context, published map[Version]omemo.Bundle, wipe bool) (clash bool, err error) {
+func (c *Client) omemoSyncRun(ctx context.Context, published map[Version]omemo.Bundle, wipe bool, drop []uint32) (clash bool, err error) {
 	m := c.omemo
 	bare := c.jid.Bare().String()
 	for _, be := range m.backends {
@@ -461,13 +466,23 @@ func (c *Client) omemoSyncRun(ctx context.Context, published map[Version]omemo.B
 		default:
 			gone = m.goneIDs(v)
 			want = slices.DeleteFunc(slices.Clone(list), func(d omemo.ListedDevice) bool {
-				return slices.Contains(gone, d.ID)
+				return slices.Contains(gone, d.ID) || slices.Contains(drop, d.ID)
 			})
 			for _, id := range gone {
 				if slices.ContainsFunc(list, func(d omemo.ListedDevice) bool { return d.ID == id }) {
 					dropped++
 					c.log.Debug("omemo own device dropped", "event", "omemo_own_device_dropped", "version", v, "device_id", id)
 				}
+			}
+			n := 0
+			for _, id := range drop {
+				if id != own.DeviceID && slices.ContainsFunc(list, func(d omemo.ListedDevice) bool { return d.ID == id }) {
+					n++
+				}
+			}
+			dropped += n
+			if len(drop) > 0 {
+				c.log.Debug("omemo remove devices", "event", "omemo_remove_devices_decision", "version", v, "removed", n, "not_listed", len(drop)-n)
 			}
 			if v == omemoV2 {
 				e, current := ownEntry(list, own, m.label)

@@ -135,6 +135,41 @@ func TestXEP0249_4_OneInvitePerRoom(t *testing.T) {
 	invite(4)
 }
 
+func TestXEP0249_4_DismissInvite(t *testing.T) {
+	t.Parallel()
+	c, peer, d, ch, log := roomClient(t)
+	if err := c.DismissInvite(testRoom); err != nil {
+		t.Fatalf("nothing pending: %v, want nil", err)
+	}
+	writeRaw(t, peer, directInvite(`jid="`+testRoom+`"`))
+	answerCheck(t, peer, d, testRoom, roomInfo("http://jabber.org/protocol/muc"))
+	nextEvent[RoomInvite](t, ch)
+	if err := c.DismissInvite(testRoom); err != nil {
+		t.Fatalf("pending: %v, want nil", err)
+	}
+
+	writeRaw(t, peer, strings.Replace(directInvite(`jid="`+testRoom+`"`), `id="d1"`, `id="d2"`, 1))
+
+	answerCheck(t, peer, d, testRoom, roomInfo("http://jabber.org/protocol/muc"))
+	nextEvent[RoomInvite](t, ch)
+	waitLog(t, log, "event=invite_dismissed", 2)
+	waitLog(t, log, "pending=true", 1)
+}
+
+func TestXEP0249_4_DismissDuringCheck(t *testing.T) {
+	t.Parallel()
+	c, peer, d, ch, log := roomClient(t)
+	room := "stale@conference.example.net"
+	writeRaw(t, peer, directInvite(`jid="`+room+`"`))
+	q := readIQ(t, d, "disco#info")
+	if err := c.DismissInvite(room); err != nil {
+		t.Fatal(err)
+	}
+	replyIQ(t, peer, q, "result", roomInfo("http://jabber.org/protocol/muc"))
+	waitLog(t, log, "reason=stale", 1)
+	noInvite(t, ch)
+}
+
 func TestXEP0249_4_InviteToJoinedRoomDiscarded(t *testing.T) {
 	t.Parallel()
 	c, peer, d, ch, log := roomClient(t)

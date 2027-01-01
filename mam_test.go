@@ -502,6 +502,56 @@ func TestMAM_ProbeOnFirstConnect(t *testing.T) {
 	}
 }
 
+func TestMAM_FirstCatchUpDelivers(t *testing.T) {
+	t.Parallel()
+	m := newMAMTest(t, func(cfg *Config) { cfg.FirstCatchUp = 3 })
+
+	m.c.mu.Lock()
+	m.c.contacts["bob@example.net"] = "both"
+	m.c.mu.Unlock()
+	done := runCatchup(m.c, true)
+	q := readMAM(t, m.d)
+	wantPage(t, q, "", "", "3")
+	r8 := res("r8", 8)
+	r8.inner = strings.Replace(r8.inner, "</message>", `<request xmlns="urn:xmpp:receipts"/></message>`, 1)
+	answer(t, m.peer, q, []mamRes{res("r7", 7), r8, res("r9", 9)}, false)
+	if got := bodies(t, m.ch, 3); got != "r7 r8 r9" {
+		t.Fatalf("bodies %q, want r7 r8 r9", got)
+	}
+	waitDone(t, done)
+	wantRec(t, m.c, mamRec{Top: "r9", TopTime: minute(9)})
+	e := nextEvent[CatchUpEnded](t, m.ch)
+	if e.Count != 3 || !e.Complete || e.Err != nil {
+		t.Fatalf("got %+v", e)
+	}
+	noMsgOut(t, m.peer, m.d)
+
+	if err := m.peer.SetReadDeadline(time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	d := xml.NewDecoder(m.peer)
+
+	done = runCatchup(m.c, false)
+	q = readMAM(t, d)
+	wantNext(t, q, "r9", stamp(4), "20")
+	answer(t, m.peer, q, []mamRes{res("r10", 10)}, true)
+	if got := bodies(t, m.ch, 1); got != "r10" {
+		t.Fatalf("bodies %q, want r10", got)
+	}
+	waitDone(t, done)
+	noMsg(t, m.ch)
+}
+
+func TestMAM_FirstCatchUpCap(t *testing.T) {
+	t.Parallel()
+	m := newMAMTest(t, func(cfg *Config) { cfg.FirstCatchUp = 500 })
+	done := runCatchup(m.c, true)
+	q := readMAM(t, m.d)
+	wantPage(t, q, "", "", "100")
+	answer(t, m.peer, q, []mamRes{res("r9", 9)}, true)
+	waitDone(t, done)
+}
+
 func TestMAM_ProbeEmptyArchive(t *testing.T) {
 	t.Parallel()
 	m := newMAMTest(t, nil)

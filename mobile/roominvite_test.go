@@ -93,6 +93,15 @@ func TestDeclineInvite_NotConnected(t *testing.T) {
 	}
 }
 
+func TestDismissInvite_NotConnected(t *testing.T) {
+	c, l := newRoomInviteTestClient(t)
+	id := c.DismissInvite("room@conf.localhost")
+	r := waitRosterResult(t, l, id, 2*time.Second)
+	if r.Error == nil || r.Error.Code != "notConnected" {
+		t.Fatalf("error = %v, want code notConnected", r.Error)
+	}
+}
+
 func TestDirectInvite_NotConnected(t *testing.T) {
 	c, l := newRoomInviteTestClient(t)
 	id := c.DirectInvite("room@conf.localhost", "bob@localhost", "", "")

@@ -64,6 +64,13 @@ func (c *Client) DeclineInvite(room, inviter, reason string) (reqID string) {
 	})
 }
 
+func (c *Client) DismissInvite(room string) (reqID string) {
+	defer c.recoverPanic("DismissInvite")
+	return c.do("DismissInvite", func(ctx context.Context, core *bisat.Client) (any, error) {
+		return nil, core.DismissInvite(room)
+	})
+}
+
 func (c *Client) DirectInvite(room, to, password, reason string) (reqID string) {
 	defer c.recoverPanic("DirectInvite")
 	return c.do("DirectInvite", func(ctx context.Context, core *bisat.Client) (any, error) {

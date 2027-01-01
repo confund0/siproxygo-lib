@@ -62,6 +62,14 @@ func testCurveIK(t *testing.T) []byte {
 	return c
 }
 
+func idRange(a, b uint32) []uint32 {
+	ids := make([]uint32, 0, b-a+1)
+	for id := a; id <= b; id++ {
+		ids = append(ids, id)
+	}
+	return ids
+}
+
 func listed(ids ...uint32) []omemo.ListedDevice {
 	l := make([]omemo.ListedDevice, len(ids))
 	for i, id := range ids {
@@ -72,7 +80,7 @@ func listed(ids ...uint32) []omemo.ListedDevice {
 
 func mustApply(t *testing.T, s omemoStore, v Version, ids []uint32, wantNew []uint32) {
 	t.Helper()
-	got, _, err := s.applyDeviceList(omemoTestBare, v, listed(ids...))
+	got, _, err := s.applyDeviceList(omemoTestBare, v, listed(ids...), 0)
 	if err != nil || !slices.Equal(got, wantNew) {
 		t.Fatalf("applyDeviceList(%d, %v) = %v, %v; want new %v", v, ids, got, err, wantNew)
 	}
@@ -100,8 +108,11 @@ func TestXEP0384_5_2_DeviceListCache(t *testing.T) {
 		{ID: 2, Versions: []omemoEntry{on(omemoV2)}},
 		{ID: 3, Versions: []omemoEntry{on(omemoV2)}},
 	})
-	if n := strings.Count(logs.String(), "event=omemo_device_id_dropped"); n != 3 {
-		t.Errorf("%d omemo_device_id_dropped lines, want 3", n)
+	if n := strings.Count(logs.String(), "event=omemo_device_ids_dropped"); n != 1 {
+		t.Errorf("%d omemo_device_ids_dropped lines, want 1", n)
+	}
+	if !strings.Contains(logs.String(), "range=2 repeat=1 capped=0") {
+		t.Errorf("log = %q, want range=2 repeat=1 capped=0", logs.String())
 	}
 
 	mustApply(t, s, omemoV2, []uint32{1, 3, 4}, []uint32{4})
@@ -130,6 +141,240 @@ func TestXEP0384_5_2_DeviceListCache(t *testing.T) {
 		{ID: 5, Versions: []omemoEntry{off(omemoAxolotl)}},
 	})
 	mustDevices(t, s, "carol@localhost", nil)
+}
+
+func TestXEP0384_5_3_1_PeerListCapped(t *testing.T) {
+	t.Parallel()
+	for _, v := range []Version{omemoAxolotl, omemoV2} {
+		t.Run(fmt.Sprintf("version=%v", v), func(t *testing.T) {
+			t.Parallel()
+			s, logs := testOMEMOStore(t, NewMemStore(), 1)
+
+			ids := []uint32{0, 5, 5, 5}
+			for i := uint32(1); i <= 250; i++ {
+				ids = append(ids, i)
+			}
+			if _, _, err := s.applyDeviceList(omemoTestBare, v, listed(ids...), 0); err != nil {
+				t.Fatal(err)
+			}
+			devs, err := s.devices(omemoTestBare)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(devs) != 200 {
+				t.Fatalf("devices = %d, want 200", len(devs))
+			}
+			for i, d := range devs {
+				if want := uint32(i + 1); d.ID != want {
+					t.Fatalf("device[%d].ID = %d, want %d", i, d.ID, want)
+				}
+				if !slices.ContainsFunc(d.Versions, func(e omemoEntry) bool { return e.V == v && e.Active }) {
+					t.Fatalf("device %d not active", d.ID)
+				}
+			}
+			got := logs.String()
+			if n := strings.Count(got, "event=omemo_device_ids_dropped"); n != 1 {
+				t.Fatalf("%d omemo_device_ids_dropped lines, want 1", n)
+			}
+			if !strings.Contains(got, "range=1 repeat=3 capped=50") {
+				t.Fatalf("log = %q, want range=1 repeat=3 capped=50", got)
+			}
+
+			ids2 := make([]uint32, 0, 210)
+			for i := uint32(251); i <= 260; i++ {
+				ids2 = append(ids2, i)
+			}
+			for i := uint32(1); i <= 200; i++ {
+				ids2 = append(ids2, i)
+			}
+			if _, _, err := s.applyDeviceList(omemoTestBare, v, listed(ids2...), 0); err != nil {
+				t.Fatal(err)
+			}
+			devs, err = s.devices(omemoTestBare)
+			if err != nil {
+				t.Fatal(err)
+			}
+			activeID := func(id uint32) bool {
+				i, ok := findDevice(devs, id)
+				if !ok {
+					t.Fatalf("device %d not found", id)
+				}
+				return slices.ContainsFunc(devs[i].Versions, func(e omemoEntry) bool { return e.V == v && e.Active })
+			}
+			for id := uint32(251); id <= 260; id++ {
+				if !activeID(id) {
+					t.Errorf("device %d not active, want active", id)
+				}
+			}
+			for id := uint32(1); id <= 190; id++ {
+				if !activeID(id) {
+					t.Errorf("device %d not active, want active", id)
+				}
+			}
+			for id := uint32(191); id <= 200; id++ {
+				if activeID(id) {
+					t.Errorf("device %d active, want inactive", id)
+				}
+			}
+		})
+	}
+}
+
+func TestXEP0384_5_3_1_InactivePruned(t *testing.T) {
+	t.Parallel()
+	t.Run("count", func(t *testing.T) {
+		t.Parallel()
+		s, logs := testOMEMOStore(t, NewMemStore(), 1)
+		mustApply(t, s, omemoV2, idRange(1, 200), idRange(1, 200))
+		mustApply(t, s, omemoV2, idRange(201, 400), idRange(201, 400))
+		mustApply(t, s, omemoV2, idRange(401, 410), idRange(401, 410))
+
+		devs, err := s.devices(omemoTestBare)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, id := range idRange(1, 200) {
+			if _, found := findDevice(devs, id); found {
+				t.Errorf("device %d in the store, want pruned", id)
+			}
+		}
+		for _, id := range idRange(201, 410) {
+			if _, found := findDevice(devs, id); !found {
+				t.Errorf("device %d missing, want kept", id)
+			}
+		}
+		got := logs.String()
+		if n := strings.Count(got, "event=omemo_devices_pruned"); n != 1 {
+			t.Fatalf("%d omemo_devices_pruned lines, want 1", n)
+		}
+		if !strings.Contains(got, "pruned=200 removed=200") {
+			t.Errorf("log = %q, want pruned=200 removed=200", got)
+		}
+	})
+
+	t.Run("order", func(t *testing.T) {
+		t.Parallel()
+		s, _ := testOMEMOStore(t, NewMemStore(), 1)
+		mustApply(t, s, omemoV2, idRange(1, 200), idRange(1, 200))
+		if _, _, err := s.setIK(omemoTestBare, 1, testCurveIK(t)); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.s.batch([]Op{s.seenOp(omemoTestBare, map[uint32]time.Time{2: time.Now()})}); err != nil {
+			t.Fatal(err)
+		}
+
+		mustApply(t, s, omemoV2, []uint32{201}, []uint32{201})
+		mustApply(t, s, omemoV2, []uint32{202}, []uint32{202})
+		devs, err := s.devices(omemoTestBare)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, found := findDevice(devs, 3); found {
+			t.Error("device 3 in the store, want pruned first")
+		}
+
+		mustApply(t, s, omemoV2, []uint32{203}, []uint32{203})
+		devs, err = s.devices(omemoTestBare)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, found := findDevice(devs, 4); found {
+			t.Error("device 4 in the store, want pruned next")
+		}
+		for _, id := range []uint32{1, 2} {
+			if _, found := findDevice(devs, id); !found {
+				t.Errorf("device %d pruned, want kept (an IK or a seen time)", id)
+			}
+		}
+	})
+}
+
+func TestXEP0384_5_3_1_InactivePruneSessions(t *testing.T) {
+	t.Parallel()
+	s, _ := testOMEMOStore(t, NewMemStore(), 1)
+	mustApply(t, s, omemoAxolotl, []uint32{7}, []uint32{7})
+	mustApply(t, s, omemoV2, []uint32{7}, []uint32{7})
+	if err := s.putSession(omemoAxolotl, omemoTestBare, 7, []byte("ax-sess"), [][]byte{[]byte("ax-prev")}, 0, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.putSession(omemoV2, omemoTestBare, 7, []byte("v2-sess"), [][]byte{[]byte("v2-prev")}, 0, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	seen := map[uint32]time.Time{}
+	for _, id := range idRange(10, 209) {
+		seen[id] = time.Now()
+	}
+	if err := s.s.batch([]Op{s.seenOp(omemoTestBare, seen)}); err != nil {
+		t.Fatal(err)
+	}
+	mustApply(t, s, omemoV2, idRange(10, 209), idRange(10, 209))
+	mustApply(t, s, omemoV2, []uint32{210}, []uint32{210})
+
+	devs, err := s.devices(omemoTestBare)
+	if err != nil {
+		t.Fatal(err)
+	}
+	i, found := findDevice(devs, 7)
+	if !found {
+		t.Fatal("device 7 pruned entirely, want its record kept (the axolotl entry)")
+	}
+	if want := []omemoEntry{{V: omemoAxolotl, Active: true}}; !reflect.DeepEqual(devs[i].Versions, want) {
+		t.Errorf("device 7 versions = %+v, want %+v", devs[i].Versions, want)
+	}
+	if _, err := s.session(omemoV2, omemoTestBare, 7); !errors.Is(err, ErrNotFound) {
+		t.Errorf("v2 session of 7 err = %v, want ErrNotFound", err)
+	}
+	if p, err := s.prevSessions(omemoV2, omemoTestBare, 7); err != nil || p != nil {
+		t.Errorf("v2 prev sessions of 7 = %v, %v; want gone", p, err)
+	}
+	if b, err := s.session(omemoAxolotl, omemoTestBare, 7); err != nil || string(b) != "ax-sess" {
+		t.Errorf("axolotl session of 7 = %q, %v; want kept", b, err)
+	}
+}
+
+func TestXEP0384_5_3_1_InactivePruneKeepsOwnAndPinned(t *testing.T) {
+	t.Parallel()
+	s, logs := testOMEMOStore(t, NewMemStore(), 1)
+	if _, err := s.pin(omemoTestBare, 8, testCurveIK(t)); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.applyDeviceList(omemoTestBare, omemoV2, listed(append([]uint32{9, 8}, idRange(10, 207)...)...), 9); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.applyDeviceList(omemoTestBare, omemoV2, listed(append([]uint32{9}, idRange(208, 259)...)...), 9); err != nil {
+		t.Fatal(err)
+	}
+
+	_, changed, err := s.applyDeviceList(omemoTestBare, omemoV2, listed(9999), 9)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !changed {
+		t.Error("applyDeviceList changed = false, want true (pruned)")
+	}
+
+	devs, err := s.devices(omemoTestBare)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []uint32{8, 9} {
+		if _, found := findDevice(devs, id); !found {
+			t.Errorf("device %d pruned, want kept (own or pinned)", id)
+		}
+	}
+	for _, id := range idRange(10, 59) {
+		if _, found := findDevice(devs, id); found {
+			t.Errorf("device %d in the store, want pruned", id)
+		}
+	}
+	for _, id := range idRange(60, 259) {
+		if _, found := findDevice(devs, id); !found {
+			t.Errorf("device %d missing, want kept", id)
+		}
+	}
+	if !strings.Contains(logs.String(), "pruned=50 removed=50") {
+		t.Errorf("log = %q, want pruned=50 removed=50", logs.String())
+	}
 }
 
 func TestOMEMOIdentity_CreateOnce(t *testing.T) {
@@ -539,7 +784,7 @@ func TestOMEMOStore_BadRecord(t *testing.T) {
 			t.Errorf("dev record %x: err = %v, want errOMEMORecord", b, err)
 		}
 	}
-	if _, _, err := s.applyDeviceList(omemoTestBare, omemoV2, listed(7)); !errors.Is(err, errOMEMORecord) {
+	if _, _, err := s.applyDeviceList(omemoTestBare, omemoV2, listed(7), 0); !errors.Is(err, errOMEMORecord) {
 		t.Errorf("applyDeviceList on a bad record: err = %v, want errOMEMORecord", err)
 	}
 
@@ -1056,12 +1301,12 @@ func TestOMEMOStore_LabelText(t *testing.T) {
 	}
 	for _, label := range []string{"a\tb", "a\x07b", "a\xffb"} {
 		l := []omemo.ListedDevice{{ID: 7, Label: label, LabelSig: omemo.SignLabel(ik, label)}}
-		if _, _, err := s.applyDeviceList(omemoTestBare, omemoV2, l); err != nil {
+		if _, _, err := s.applyDeviceList(omemoTestBare, omemoV2, l, 0); err != nil {
 			t.Fatal(err)
 		}
 	}
 
-	if _, _, err := s.applyDeviceList(omemoTestBare, omemoV2, []omemo.ListedDevice{{ID: 7, Label: "secret-phone", LabelSig: "c2ln"}}); err != nil {
+	if _, _, err := s.applyDeviceList(omemoTestBare, omemoV2, []omemo.ListedDevice{{ID: 7, Label: "secret-phone", LabelSig: "c2ln"}}, 0); err != nil {
 		t.Fatal(err)
 	}
 	mustDevices(t, s, omemoTestBare, []omemoDevice{{ID: 7, IK: curve, Versions: []omemoEntry{{V: omemoV2, Active: true}}}})
@@ -1073,6 +1318,49 @@ func TestOMEMOStore_LabelText(t *testing.T) {
 		if strings.Contains(got, bad) {
 			t.Errorf("log has the label text %q", bad)
 		}
+	}
+}
+
+func TestXEP0384_5_3_1_PeerLabelTooLong(t *testing.T) {
+	t.Parallel()
+	s, logs := testOMEMOStore(t, NewMemStore(), 1)
+	ik, err := omemo.NewIdentityKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	curve, err := omemo.CurveIdentity(ik.Public())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.setIK(omemoTestBare, 7, curve); err != nil {
+		t.Fatal(err)
+	}
+
+	label52 := strings.Repeat("ä", 52)
+	l := []omemo.ListedDevice{{ID: 7, Label: label52, LabelSig: omemo.SignLabel(ik, label52)}}
+	if _, _, err := s.applyDeviceList(omemoTestBare, omemoV2, l, 0); err != nil {
+		t.Fatal(err)
+	}
+	devs, err := s.devices(omemoTestBare)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := s.cachedLabel(omemoTestBare, devs[0]); got != label52 {
+		t.Fatalf("cachedLabel = %q, want the 52-rune label", got)
+	}
+
+	label53 := strings.Repeat("ä", 53)
+	l = []omemo.ListedDevice{{ID: 7, Label: label53, LabelSig: omemo.SignLabel(ik, label53)}}
+	if _, _, err := s.applyDeviceList(omemoTestBare, omemoV2, l, 0); err != nil {
+		t.Fatal(err)
+	}
+	mustDevices(t, s, omemoTestBare, []omemoDevice{{ID: 7, IK: curve, Versions: []omemoEntry{{V: omemoV2, Active: true}}}})
+	got := logs.String()
+	if !strings.Contains(got, "reason=length") {
+		t.Errorf("log = %q, want reason=length", got)
+	}
+	if strings.Contains(got, label53) {
+		t.Error("log has the label text")
 	}
 }
 
@@ -1092,13 +1380,13 @@ func TestOMEMOStore_Label03Ignored(t *testing.T) {
 	}
 	label := "phone"
 	sig := omemo.SignLabel(ik, label)
-	if _, _, err := s.applyDeviceList(omemoTestBare, omemoV2, []omemo.ListedDevice{{ID: 7, Label: label, LabelSig: sig}}); err != nil {
+	if _, _, err := s.applyDeviceList(omemoTestBare, omemoV2, []omemo.ListedDevice{{ID: 7, Label: label, LabelSig: sig}}, 0); err != nil {
 		t.Fatal(err)
 	}
 	sigBytes := omemo.LabelSig(sig)
 	mustDevices(t, s, omemoTestBare, []omemoDevice{{ID: 7, IK: curve, Label: label, LabelSig: sigBytes, Versions: []omemoEntry{{V: omemoV2, Active: true}}}})
 
-	if _, _, err := s.applyDeviceList(omemoTestBare, omemoAxolotl, listed(7)); err != nil {
+	if _, _, err := s.applyDeviceList(omemoTestBare, omemoAxolotl, listed(7), 0); err != nil {
 		t.Fatal(err)
 	}
 	mustDevices(t, s, omemoTestBare, []omemoDevice{{ID: 7, IK: curve, Label: label, LabelSig: sigBytes, Versions: []omemoEntry{
@@ -1106,7 +1394,7 @@ func TestOMEMOStore_Label03Ignored(t *testing.T) {
 		{V: omemoV2, Active: true},
 	}}})
 
-	if _, _, err := s.applyDeviceList(omemoTestBare, omemoV2, nil); err != nil {
+	if _, _, err := s.applyDeviceList(omemoTestBare, omemoV2, nil, 0); err != nil {
 		t.Fatal(err)
 	}
 	mustDevices(t, s, omemoTestBare, []omemoDevice{{ID: 7, IK: curve, Label: label, LabelSig: sigBytes, Versions: []omemoEntry{

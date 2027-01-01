@@ -65,9 +65,16 @@ func (i *ItemIter) Next() bool {
 		}
 		d := xml.NewTokenDecoder(xmlstream.MultiReader(xmlstream.Token(*start), r))
 		item := items.Item{}
-		i.err = d.Decode(&item)
-		if i.err != nil {
-			return false
+		if err := d.Decode(&item); err != nil {
+
+			var raw string
+			for _, a := range start.Attr {
+				if a.Name.Local == "jid" {
+					raw = a.Value
+				}
+			}
+			i.session.Logger().Debug("disco item dropped", "event", "disco_item_dropped", "jid", raw, "err", err)
+			return i.Next()
 		}
 		i.current = item
 		return true

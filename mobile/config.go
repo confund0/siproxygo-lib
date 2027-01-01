@@ -39,26 +39,29 @@ type configJSON struct {
 	BTBV *bool `json:"btbv"`
 
 	DeviceLabel string `json:"deviceLabel"`
+
+	FirstCatchUp int `json:"firstCatchUp"`
 }
 
 type parsedConfig struct {
-	jid         string
-	password    string
-	host        string
-	port        int
-	storePath   string
-	storeKey    []byte
-	clientName  string
-	debug       bool
-	allowSHA1   bool
-	show        string
-	status      string
-	proxy       string
-	tlsPin      string
-	tracePath   string
-	off         []bisat.Feature
-	btbv        bool
-	deviceLabel string
+	jid          string
+	password     string
+	host         string
+	port         int
+	storePath    string
+	storeKey     []byte
+	clientName   string
+	debug        bool
+	allowSHA1    bool
+	show         string
+	status       string
+	proxy        string
+	tlsPin       string
+	tracePath    string
+	off          []bisat.Feature
+	btbv         bool
+	deviceLabel  string
+	firstCatchUp int
 }
 
 func parseConfig(raw string) (parsedConfig, error) {
@@ -105,23 +108,24 @@ func parseConfig(raw string) (parsedConfig, error) {
 		return parsedConfig{}, err
 	}
 	return parsedConfig{
-		jid:         cj.JID,
-		password:    cj.Password,
-		host:        cj.Host,
-		port:        port,
-		storePath:   cj.StorePath,
-		storeKey:    key,
-		clientName:  cj.ClientName,
-		debug:       cj.Debug,
-		allowSHA1:   cj.AllowSHA1,
-		show:        cj.Show,
-		status:      cj.Status,
-		proxy:       cj.Proxy,
-		tlsPin:      cj.TLSPin,
-		tracePath:   cj.StanzaTracePath,
-		off:         off,
-		btbv:        cj.BTBV == nil || *cj.BTBV,
-		deviceLabel: cj.DeviceLabel,
+		jid:          cj.JID,
+		password:     cj.Password,
+		host:         cj.Host,
+		port:         port,
+		storePath:    cj.StorePath,
+		storeKey:     key,
+		clientName:   cj.ClientName,
+		debug:        cj.Debug,
+		allowSHA1:    cj.AllowSHA1,
+		show:         cj.Show,
+		status:       cj.Status,
+		proxy:        cj.Proxy,
+		tlsPin:       cj.TLSPin,
+		tracePath:    cj.StanzaTracePath,
+		off:          off,
+		btbv:         cj.BTBV == nil || *cj.BTBV,
+		deviceLabel:  cj.DeviceLabel,
+		firstCatchUp: cj.FirstCatchUp,
 	}, nil
 }
 

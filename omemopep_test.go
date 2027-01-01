@@ -71,7 +71,7 @@ func newSyncClient(t *testing.T, bes ...omemoBackend) *syncClient {
 
 func (s *syncClient) run() <-chan result[struct{}] {
 	return async(func() (struct{}, error) {
-		s.c.omemoSync(context.Background(), s.pub, false)
+		s.c.omemoSync(context.Background(), s.pub, false, nil)
 		return struct{}{}, nil
 	})
 }
@@ -1024,6 +1024,109 @@ func TestOMEMO_ClearOtherDevicesSessionEnds(t *testing.T) {
 	}
 }
 
+func TestOMEMO_RemoveDevices(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		be   omemoBackend
+	}{{"omemo2", omemo2{}}, {"axolotl", axolotl{}}} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			be := tc.be
+			s := newSyncClient(t, be)
+			s.startWorker()
+			own := s.ownID()
+			const bare = "alice@example.net"
+			devNode := be.devicesNode()
+			bundleNode, _ := be.bundleItem(own)
+
+			ch := async(func() (struct{}, error) { return struct{}{}, s.c.RemoveDevices(context.Background(), []uint32{5, 99}) })
+			s.reply(t, `<items node="`+devNode+`">`, "result",
+				itemsReply(devNode, listItem(t, be, omemo.ListedDevice{ID: own}, omemo.ListedDevice{ID: 5}, omemo.ListedDevice{ID: 6})))
+			s.reply(t, `<items node="`+bundleNode+`">`, "result", itemsReply(bundleNode, bundleItem(t, be, own, s.bundle(t, be.version()))))
+			s.reply(t, "disco#info", "result", ownDisco(nsPublishOptions))
+			list := readPublish(t, s.reply(t, `<publish node="`+devNode+`">`, "result", ""))
+			if _, err := wait(t, ch); err != nil {
+				t.Fatal(err)
+			}
+			want := []omemo.ListedDevice{{ID: own}, {ID: 6}}
+			if got := parseList(t, be, list); !reflect.DeepEqual(got, want) {
+				t.Fatalf("published list %+v, want %+v", got, want)
+			}
+
+			devCh := async(func() ([]Device, error) { return s.c.Devices(context.Background(), bare) })
+			s.reply(t, bundleQuery(be, 6), "error", itemNotFound)
+			devs, err := wait(t, devCh)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if i := slices.IndexFunc(devs, func(d Device) bool { return d.ID == 5 }); i < 0 || devs[i].Active {
+				t.Fatalf("device 5: got %+v, want cached and inactive", devs)
+			}
+			if i := slices.IndexFunc(devs, func(d Device) bool { return d.ID == 6 }); i < 0 || !devs[i].Active {
+				t.Fatalf("device 6: got %+v, want active", devs)
+			}
+		})
+	}
+}
+
+func TestOMEMO_RemoveDevicesNotListed(t *testing.T) {
+	t.Parallel()
+	be := omemo2{}
+	s := newSyncClient(t, be)
+	s.startWorker()
+	own := s.ownID()
+	devNode := be.devicesNode()
+	bundleNode, _ := be.bundleItem(own)
+
+	ch := async(func() (struct{}, error) { return struct{}{}, s.c.RemoveDevices(context.Background(), []uint32{5}) })
+	s.reply(t, `<items node="`+devNode+`">`, "result",
+		itemsReply(devNode, listItem(t, be, omemo.ListedDevice{ID: own}, omemo.ListedDevice{ID: 6})))
+	s.reply(t, `<items node="`+bundleNode+`">`, "result", itemsReply(bundleNode, bundleItem(t, be, own, s.bundle(t, be.version()))))
+	if _, err := wait(t, ch); err != nil {
+		t.Fatal(err)
+	}
+	s.logHas(t, "event=omemo_remove_devices_decision")
+	s.logHas(t, "removed=0")
+}
+
+func TestOMEMO_RemoveDevicesRefused(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		want error
+		run  func(t *testing.T) error
+	}{
+		{"empty ids", ErrInvalidArgument, func(t *testing.T) error {
+			s := newSyncClient(t, omemo2{})
+			s.startWorker()
+			return s.c.RemoveDevices(context.Background(), nil)
+		}},
+		{"own id", ErrInvalidArgument, func(t *testing.T) error {
+			s := newSyncClient(t, omemo2{})
+			s.startWorker()
+			return s.c.RemoveDevices(context.Background(), []uint32{s.ownID()})
+		}},
+		{"no session", ErrNotConnected, func(t *testing.T) error {
+			c, _ := handlerClient(t)
+			return c.RemoveDevices(context.Background(), []uint32{5})
+		}},
+		{"removed", ErrNotAllowed, func(t *testing.T) error {
+			s := newSyncClient(t, omemo2{})
+			s.startWorker()
+			s.c.omemoRemoved.Store(true)
+			return s.c.RemoveDevices(context.Background(), []uint32{5})
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if err := tc.run(t); !errors.Is(err, tc.want) {
+				t.Fatalf("got %v, want %v", err, tc.want)
+			}
+		})
+	}
+}
+
 func TestOMEMO_DropGoneOwnDevice(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -1133,6 +1236,51 @@ func TestOMEMO_DropGoneOwnDeviceOnSend(t *testing.T) {
 	}
 	if ids := c.omemo.goneIDs(omemoV2); !slices.Equal(ids, []uint32{5}) {
 		t.Fatalf("goneIDs = %v, want [5]", ids)
+	}
+}
+
+func TestXEP0384_5_3_1_OwnIDKeptOverCap(t *testing.T) {
+	t.Parallel()
+	c, _, _ := kickClient(t)
+	own := c.omemo.own.DeviceID
+	var others []omemo.ListedDevice
+	id := uint32(1)
+	for len(others) < 250 {
+		if id != own {
+			others = append(others, omemo.ListedDevice{ID: id})
+		}
+		id++
+	}
+	l := slices.Insert(others, 240, omemo.ListedDevice{ID: own})
+	hasOwn, err := c.applyDevices(omemoV2, c.omemo.bare, l)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !hasOwn {
+		t.Fatal("hasOwn = false, want true")
+	}
+	devs, err := c.omemo.st.devices(c.omemo.bare)
+	if err != nil {
+		t.Fatal(err)
+	}
+	active := func(d omemoDevice) bool {
+		return slices.ContainsFunc(d.Versions, func(e omemoEntry) bool { return e.V == omemoV2 && e.Active })
+	}
+	ownActive, nOthers := false, 0
+	for _, d := range devs {
+		if d.ID == own {
+			ownActive = active(d)
+			continue
+		}
+		if active(d) {
+			nOthers++
+		}
+	}
+	if !ownActive {
+		t.Error("own device not active")
+	}
+	if nOthers != 200 {
+		t.Errorf("active other devices = %d, want 200", nOthers)
 	}
 }
 

@@ -95,6 +95,8 @@ type Config struct {
 
 	DeviceLabel string
 
+	FirstCatchUp int
+
 	PingInterval time.Duration
 	PingTimeout  time.Duration
 }
@@ -130,6 +132,7 @@ type Client struct {
 
 	pingInterval time.Duration
 	pingTimeout  time.Duration
+	firstCatchUp int
 
 	retryDelay func(n int) time.Duration
 
@@ -367,6 +370,9 @@ func New(cfg Config) (*Client, error) {
 	if cfg.PingInterval < 0 || cfg.PingTimeout < 0 {
 		return nil, fmt.Errorf("bisat: PingInterval and PingTimeout must not be negative: %w", ErrInvalidArgument)
 	}
+	if cfg.FirstCatchUp < 0 {
+		return nil, fmt.Errorf("bisat: FirstCatchUp must not be negative: %w", ErrInvalidArgument)
+	}
 	for _, f := range cfg.Off {
 		switch f {
 		case FeatureCalls, FeatureReceipts, FeatureCorrection, FeatureIdle, FeatureChatStates, FeatureOMEMO:
@@ -451,6 +457,7 @@ func New(cfg Config) (*Client, error) {
 
 	c.pingInterval = cmp.Or(cfg.PingInterval, defaultPingInterval)
 	c.pingTimeout = cmp.Or(cfg.PingTimeout, defaultPingTimeout)
+	c.firstCatchUp = min(cfg.FirstCatchUp, mamPageMax)
 	c.decryptSlots = make(chan struct{}, max(runtime.GOMAXPROCS(0), 2))
 
 	c.peerCaps = make(map[string]capsRef)
@@ -1604,6 +1611,11 @@ func (c *Client) message(local jid.JID, m *topMsgXML, ack func(to jid.JID, id st
 	}
 	if m.Received != nil || m.Sent != nil {
 		c.receiveCarbon(local, m)
+		return
+	}
+	if m.Type == stanza.GroupChatMessage && c.roomInHold(m.From.Bare().String(), func() {
+		c.receiveChat(local, &m.msgXML, "live", time.Time{}, "", ack)
+	}) {
 		return
 	}
 	c.receiveChat(local, &m.msgXML, "live", time.Time{}, "", ack)

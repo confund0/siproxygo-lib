@@ -426,3 +426,30 @@ func TestXEP0059_4_NoSetNoPageTurn(t *testing.T) {
 		t.Errorf("wrong number of requests: want=1, got=%d", n)
 	}
 }
+
+func TestFetchItems_BadJIDSkipped(t *testing.T) {
+	const reply = `<iq xmlns="jabber:client" type="result" id="123"><query xmlns="http://jabber.org/protocol/disco#items">` +
+		`<item jid="a@muc.example"/><item jid="` + "א" + `1a@muc.example"/><item jid="b@muc.example"/></query></iq>`
+	cs := xmpptest.NewClientServer(
+		xmpptest.ServerHandlerFunc(func(e xmlstream.TokenReadEncoder, start *xml.StartElement) error {
+			if err := xml.NewTokenDecoder(e).Decode(&disco.ItemsQuery{}); err != nil {
+				return err
+			}
+			_, err := xmlstream.Copy(e, xml.NewDecoder(strings.NewReader(reply)))
+			return err
+		}),
+	)
+	defer cs.Close()
+	iter := disco.FetchItemsIQ(context.Background(), "", stanza.IQ{ID: "123", Type: stanza.GetIQ}, cs.Client)
+	var got []string
+	for iter.Next() {
+		got = append(got, iter.Item().JID.String())
+	}
+	if err := iter.Err(); err != nil {
+		t.Fatalf("iter error %v, want none", err)
+	}
+	iter.Close()
+	if strings.Join(got, " ") != "a@muc.example b@muc.example" {
+		t.Fatalf("items %q, want a and b", got)
+	}
+}

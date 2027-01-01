@@ -33,7 +33,7 @@ func addToNet(t *testing.T, n *omemoNet, c *Client) {
 	m := c.omemo
 	m.fetch = n.fetch
 	n.devs[fmt.Sprintf("%s/%d", m.bare, m.own.DeviceID)] = m
-	if _, _, err := m.st.applyDeviceList(m.bare, omemoV2, listed(m.own.DeviceID)); err != nil {
+	if _, _, err := m.st.applyDeviceList(m.bare, omemoV2, listed(m.own.DeviceID), 0); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -1385,7 +1385,7 @@ func TestXEP0384_6_HeartbeatAt53(t *testing.T) {
 func TestXEP0384_6_UnknownDeviceRefresh(t *testing.T) {
 	t.Parallel()
 	r := newRecvTest(t, omemoV2, nil)
-	if _, _, err := r.c.omemo.st.applyDeviceList(omemoBob, omemoV2, nil); err != nil {
+	if _, _, err := r.c.omemo.st.applyDeviceList(omemoBob, omemoV2, nil, 0); err != nil {
 		t.Fatal(err)
 	}
 	feed(t, r.c, r.stanza(t, "m1", []byte(omemoTestBody)))
@@ -2114,7 +2114,7 @@ func TestXEP0280_7_OMEMOCarbonDecrypts(t *testing.T) {
 		twin, _ := r.n.add(t, own.bare, nil, 0)
 		meet(t, twin, v, r.bob)
 		meet(t, twin, v, own)
-		if _, _, err := own.st.applyDeviceList(own.bare, v, listed(own.own.DeviceID, twin.own.DeviceID)); err != nil {
+		if _, _, err := own.st.applyDeviceList(own.bare, v, listed(own.own.DeviceID, twin.own.DeviceID), 0); err != nil {
 			t.Fatal(err)
 		}
 		trustPeer(t, own, twin, trustTrusted)
