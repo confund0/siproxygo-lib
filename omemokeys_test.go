@@ -236,7 +236,7 @@ func TestXEP0384_8_UsedPreKeyRejected(t *testing.T) {
 func syncAnswer(t *testing.T, r *recvTest) map[string]peerPublish {
 	t.Helper()
 	ch := async(func() (struct{}, error) {
-		r.c.omemoSync(context.Background(), map[Version]omemo.Bundle{}, false)
+		r.c.omemoSync(context.Background(), map[Version]omemo.Bundle{}, false, nil)
 		return struct{}{}, nil
 	})
 	own := omemo.ListedDevice{ID: r.c.omemo.ownDev().DeviceID}

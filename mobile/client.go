@@ -174,6 +174,7 @@ func (c *Client) startWork(gen, startGen int, waitClosing chan struct{}) {
 		DropGoneOwnDevices: true,
 		Off:                c.cfg.off,
 		DeviceLabel:        c.cfg.deviceLabel,
+		FirstCatchUp:       c.cfg.firstCatchUp,
 	}
 	if tw != nil {
 		coreCfg.StanzaTrace = tw

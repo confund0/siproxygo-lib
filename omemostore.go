@@ -36,6 +36,8 @@ const (
 
 	omemoNewPreKeys      = 100
 	omemoMaxID           = 1<<31 - 1
+	omemoMaxDevices      = 200
+	omemoMaxInactive     = 200
 	omemoMaxPrevSessions = 40
 	omemoPendMaxAge      = 30 * 24 * time.Hour
 
@@ -768,10 +770,15 @@ func listedLabel(d omemo.ListedDevice) (label string, sig []byte, reason string)
 	if !utf8.ValidString(d.Label) {
 		return "", nil, "text"
 	}
+	n := 0
 	for _, r := range d.Label {
 		if unicode.IsControl(r) {
 			return "", nil, "text"
 		}
+		n++
+	}
+	if n > omemoMaxLabel {
+		return "", nil, "length"
 	}
 	sig = omemo.LabelSig(d.LabelSig)
 	if sig == nil {
@@ -780,29 +787,37 @@ func listedLabel(d omemo.ListedDevice) (label string, sig []byte, reason string)
 	return d.Label, sig, ""
 }
 
-func (s omemoStore) applyDeviceList(bare string, v Version, l []omemo.ListedDevice) (added []uint32, changed bool, err error) {
+func (s omemoStore) applyDeviceList(bare string, v Version, l []omemo.ListedDevice, own uint32) (added []uint32, changed bool, err error) {
 	devs, err := s.devices(bare)
 	if err != nil {
 		return nil, false, err
 	}
 	listed := map[uint32]bool{}
 	entries := map[uint32]omemo.ListedDevice{}
+	var nRange, nRepeat, nCapped int
+	kept := 0
 	for _, d := range l {
-		reason := ""
 		switch {
 		case d.ID == 0 || d.ID > omemoMaxID:
-			reason = "range"
+			nRange++
+			continue
 		case listed[d.ID]:
-			reason = "repeat"
-		}
-		if reason != "" {
-			s.log.Debug("omemo device id dropped", "event", "omemo_device_id_dropped", "jk", s.logJK(bare), "version", v, "device_id", d.ID, "reason", reason)
+			nRepeat++
+			continue
+		case d.ID != own && kept >= omemoMaxDevices:
+			nCapped++
 			continue
 		}
 		listed[d.ID] = true
+		if d.ID != own {
+			kept++
+		}
 		if v == omemoV2 {
 			entries[d.ID] = d
 		}
+	}
+	if nRange > 0 || nRepeat > 0 || nCapped > 0 {
+		s.log.Debug("omemo device ids dropped", "event", "omemo_device_ids_dropped", "jk", s.logJK(bare), "version", v, "range", nRange, "repeat", nRepeat, "capped", nCapped)
 	}
 
 	write := false
@@ -856,6 +871,10 @@ func (s omemoStore) applyDeviceList(bare string, v Version, l []omemo.ListedDevi
 		added = append(added, id)
 		changed = true
 	}
+	devs, pruneOps, pruned := s.pruneInactive(bare, v, devs, own)
+	if pruned > 0 {
+		changed = true
+	}
 	slices.Sort(added)
 	for _, id := range added {
 		s.log.Debug("omemo device new", "event", "omemo_device_new", "jk", s.logJK(bare), "version", v, "device_id", id)
@@ -863,10 +882,78 @@ func (s omemoStore) applyDeviceList(bare string, v Version, l []omemo.ListedDevi
 	if !changed && !write {
 		return nil, false, nil
 	}
-	if err := s.s.batch([]Op{s.devicesOp(bare, devs)}); err != nil {
+	if err := s.s.batch(append([]Op{s.devicesOp(bare, devs)}, pruneOps...)); err != nil {
 		return nil, false, err
 	}
 	return added, changed, nil
+}
+
+func (s omemoStore) pruneInactive(bare string, v Version, devs []omemoDevice, own uint32) (out []omemoDevice, ops []Op, pruned int) {
+	var candidates []uint32
+	hasIK := map[uint32]bool{}
+	for _, d := range devs {
+		j, found := slices.BinarySearchFunc(d.Versions, v, func(e omemoEntry, v Version) int { return int(e.V) - int(v) })
+		if !found || d.Versions[j].Active || d.Pin != nil || (own != 0 && d.ID == own) {
+			continue
+		}
+		candidates = append(candidates, d.ID)
+		hasIK[d.ID] = d.IK != nil
+	}
+	if len(candidates) <= omemoMaxInactive {
+		return devs, nil, 0
+	}
+	seen, err := s.seen(bare)
+	if err != nil {
+		s.log.Debug("omemo seen record not read", "event", "omemo_prune_seen_failed", "jk", s.logJK(bare), "err", err)
+		seen = nil
+	}
+	slices.SortFunc(candidates, func(a, b uint32) int {
+		ta, okA := seen[a]
+		tb, okB := seen[b]
+		if okA != okB {
+			if !okA {
+				return -1
+			}
+			return 1
+		}
+		if okA {
+			if c := ta.Compare(tb); c != 0 {
+				return c
+			}
+		}
+		if hasIK[a] != hasIK[b] {
+			if !hasIK[a] {
+				return -1
+			}
+			return 1
+		}
+		return cmp.Compare(a, b)
+	})
+	drop := candidates[:len(candidates)-omemoMaxInactive]
+	out = devs
+	removed := 0
+	for _, id := range drop {
+		i, found := findDevice(out, id)
+		if !found {
+			continue
+		}
+		if j, found := slices.BinarySearchFunc(out[i].Versions, v, func(e omemoEntry, v Version) int { return int(e.V) - int(v) }); found {
+			out[i].Versions = slices.Delete(out[i].Versions, j, j+1)
+		}
+		ops = append(ops,
+			Op{NS: []byte(omemoNS), Key: s.sessKey(v, bare, id), Delete: true},
+			Op{NS: []byte(omemoNS), Key: s.prevSessKey(v, bare, id), Delete: true})
+		if len(out[i].Versions) == 0 {
+			out = slices.Delete(out, i, i+1)
+			if s.lc != nil {
+				s.lc.Delete(omemoLabelKey{bare: bare, id: id})
+			}
+			removed++
+		}
+	}
+	pruned = len(drop)
+	s.log.Debug("omemo inactive devices pruned", "event", "omemo_devices_pruned", "jk", s.logJK(bare), "version", v, "pruned", pruned, "removed", removed)
+	return out, ops, pruned
 }
 
 func (s omemoStore) setIK(bare string, rid uint32, curveIK []byte) (changed, pinMismatch bool, err error) {

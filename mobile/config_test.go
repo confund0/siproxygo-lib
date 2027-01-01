@@ -233,3 +233,24 @@ func TestParseConfig_DeviceLabel(t *testing.T) {
 		t.Fatalf("deviceLabel absent: got %q, want empty", cfg.deviceLabel)
 	}
 }
+
+func TestParseConfig_FirstCatchUp(t *testing.T) {
+	base := `{"jid":"alice@localhost","password":"p","storePath":"x","storeKey":%q%s}`
+
+	raw := fmt.Sprintf(base, validKey(), `,"firstCatchUp":100`)
+	cfg, err := parseConfig(raw)
+	if err != nil {
+		t.Fatalf("parseConfig: %v", err)
+	}
+	if cfg.firstCatchUp != 100 {
+		t.Fatalf("firstCatchUp = %d, want 100", cfg.firstCatchUp)
+	}
+
+	raw = fmt.Sprintf(base, validKey(), "")
+	if cfg, err = parseConfig(raw); err != nil {
+		t.Fatalf("parseConfig: %v", err)
+	}
+	if cfg.firstCatchUp != 0 {
+		t.Fatalf("firstCatchUp absent: got %d, want 0", cfg.firstCatchUp)
+	}
+}

@@ -294,7 +294,9 @@ func (r *mamRun) first(ctx context.Context) bool {
 		n = min(o.MaxStanzas, mamPageMax)
 	}
 	switch {
-	case r.room == nil || o.NoHistory:
+	case r.room == nil:
+		return r.probeTop(ctx, max(r.c.firstCatchUp, 1), r.c.firstCatchUp > 0)
+	case o.NoHistory:
 		return r.probeTop(ctx, 1, false)
 	case !o.Since.IsZero():
 		return r.roomPages(ctx, mamRec{}, o.Since, n)
@@ -572,7 +574,7 @@ func (r *mamRun) deliver(ctx context.Context, items []mamItem) error {
 		r.count++
 		eventKeys(keys, r.local, in)
 		var ack func(to jid.JID, id string, typ stanza.MessageType)
-		if r.room == nil && !r.hist {
+		if r.room == nil && !r.hist && !r.probe {
 			if in.Received != nil && in.Received.ID != "" && in.From.Bare().Equal(r.local.Bare()) {
 
 				if r.answered == nil {

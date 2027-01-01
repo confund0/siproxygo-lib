@@ -26,6 +26,8 @@ import (
 
 const defaultRoomJoinTimeout = 30 * time.Second
 
+const roomInHoldMax = 500
+
 type RoomState int
 
 const (
@@ -94,6 +96,8 @@ type mucRoom struct {
 	pinging      bool
 	pingDue      bool
 	held         bool
+	inHold       []func()
+	inCut        int
 	presSent     bool
 	gen          int
 	joined       chan joinResult
@@ -314,6 +318,7 @@ func (c *Client) joinCancel(r *mucRoom) bool {
 	if mine {
 		delete(c.rooms, key)
 		r.held = false
+		c.dropInHoldLocked(r, "cancel")
 		r.finish(joinResult{err: context.Canceled})
 	}
 	occ := r.occupantJID()
@@ -376,6 +381,7 @@ func (c *Client) roomJoin(ctx context.Context, sess *xmpp.Session, r *mucRoom, r
 		c.log.Debug("room join failed", "event", "room_join_failed", "room", key, "rejoin", held, "err", res.err)
 		delete(c.rooms, key)
 		c.roomRecDrop(key, false)
+		c.dropInHoldLocked(r, "join_failed")
 		r.held, leave = false, res.inRoom
 		if held || leave {
 			c.emit(RoomLeft{Room: key, Cause: LeaveJoinFailed, Err: res.err})
@@ -387,6 +393,9 @@ func (c *Client) roomJoin(ctx context.Context, sess *xmpp.Session, r *mucRoom, r
 		c.log.Debug("room joined", "event", "room_joined", "room", key, "rejoin", held, "occupants", len(r.occupants))
 		c.emit(RoomJoined{Room: key, Nick: r.nick, Codes: slices.Clone(r.codes), Rejoin: held,
 			Occupant: r.occupants[r.nick], Occupants: r.occupantList(), Info: r.info.clone()})
+		if r.inHold != nil {
+			c.r.pushChat(key, func() { c.roomInReplay(r) })
+		}
 		c.roomAvatarLocked(r)
 		c.roomAvatarsLocked(r)
 	}
@@ -642,6 +651,52 @@ func (c *Client) roomHeldFail(r *mucRoom) {
 	}
 }
 
+func (c *Client) roomInHold(bare string, f func()) bool {
+	c.roomsMu.Lock()
+	defer c.roomsMu.Unlock()
+	r := c.rooms[bare]
+	if r == nil || !(r.state == RoomStateJoining || r.inHold != nil) {
+		return false
+	}
+	if len(r.inHold) == roomInHoldMax {
+		copy(r.inHold, r.inHold[1:])
+		r.inHold[len(r.inHold)-1] = f
+		r.inCut++
+	} else {
+		r.inHold = append(r.inHold, f)
+	}
+	return true
+}
+
+func (c *Client) roomInReplay(r *mucRoom) {
+	key := r.jid.String()
+	c.roomsMu.Lock()
+	ok := c.rooms[key] == r && r.state == RoomStateJoined
+	var h []func()
+	var cut int
+	if ok {
+		h, cut = r.inHold, r.inCut
+		r.inHold, r.inCut = nil, 0
+	}
+	c.roomsMu.Unlock()
+	if !ok {
+
+		return
+	}
+	c.log.Debug("room in hold replayed", "event", "room_in_hold_replayed", "room", key, "n", len(h), "cut", cut)
+	for _, f := range h {
+		f()
+	}
+}
+
+func (c *Client) dropInHoldLocked(r *mucRoom, reason string) {
+	if r.inHold == nil {
+		return
+	}
+	c.log.Debug("room in hold dropped", "event", "room_in_hold_dropped", "room", r.jid.String(), "n", len(r.inHold), "cut", r.inCut, "reason", reason)
+	r.inHold, r.inCut = nil, 0
+}
+
 func roomOf(s string) string {
 	bare, _, _ := strings.Cut(s, "/")
 	return bare
@@ -834,6 +889,9 @@ func (c *Client) roomPresenceLocked(r *mucRoom, p *presenceXML) (failHeld bool) 
 				c.log.Debug("room joined", "event", "room_joined", "room", key, "rejoin", r.held, "occupants", len(r.occupants))
 				c.emit(RoomJoined{Room: key, Nick: nick, Codes: slices.Clone(codes), Rejoin: r.held,
 					Occupant: o, Occupants: r.occupantList(), Info: r.info.clone()})
+				if r.inHold != nil {
+					c.r.pushChat(key, func() { c.roomInReplay(r) })
+				}
 				c.roomAvatarLocked(r)
 				c.roomAvatarsLocked(r)
 			}
@@ -900,6 +958,7 @@ func (c *Client) roomPresenceLocked(r *mucRoom, p *presenceXML) (failHeld bool) 
 
 	delete(c.rooms, key)
 	r.renameEnd(ErrNotJoined)
+	c.dropInHoldLocked(r, "left")
 	failHeld, r.held = r.held, false
 	left := RoomLeft{Room: key, Codes: codes}
 	if len(x.Items) > 0 {
@@ -1162,6 +1221,7 @@ func (c *Client) LeaveRoom(ctx context.Context, room, status string) error {
 	}
 	held, sent := r.held, r.presSent
 	r.held = false
+	c.dropInHoldLocked(r, "leave")
 	r.finish(joinResult{err: ErrNotJoined})
 	r.renameEnd(ErrNotJoined)
 	if sent {

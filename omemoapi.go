@@ -368,6 +368,45 @@ func (c *Client) ClearOtherDevices(ctx context.Context) error {
 	}
 }
 
+func (c *Client) RemoveDevices(ctx context.Context, ids []uint32) error {
+	if err := c.offErr("remove devices", FeatureOMEMO); err != nil {
+		return err
+	}
+	if len(ids) == 0 {
+		c.log.Debug("remove devices refused", "event", "omemo_remove_devices_refused", "reason", "no ids")
+		return fmt.Errorf("bisat: remove devices: no ids: %w", ErrInvalidArgument)
+	}
+	if own := c.omemo.ownDev().DeviceID; slices.Contains(ids, own) {
+		c.log.Debug("remove devices refused", "event", "omemo_remove_devices_refused", "reason", "own device id")
+		return fmt.Errorf("bisat: remove devices: own device id %d: %w", own, ErrInvalidArgument)
+	}
+	c.mu.Lock()
+	sess, wipe, sessCtx := c.sess, c.omemoWipe, c.sessCtx
+	c.mu.Unlock()
+	if sess == nil {
+		return fmt.Errorf("bisat: remove devices: %w", ErrNotConnected)
+	}
+	done := make(chan error, 1)
+	select {
+	case wipe <- omemoWipeReq{ctx: ctx, done: done, drop: slices.Compact(slices.Sorted(slices.Values(ids)))}:
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-sessCtx.Done():
+		return fmt.Errorf("bisat: remove devices: %w", ErrNotConnected)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			return fmt.Errorf("bisat: remove devices: %w", err)
+		}
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-sessCtx.Done():
+		return fmt.Errorf("bisat: remove devices: %w", ErrNotConnected)
+	}
+}
+
 func (c *Client) RemoveOwnDevice(ctx context.Context) error {
 	if c.off[FeatureOMEMO] {
 		return c.offErr("remove own device", FeatureOMEMO)

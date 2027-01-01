@@ -229,3 +229,18 @@ func (c *Client) DeclineInvite(ctx context.Context, room, inviter, reason string
 		xml.StartElement{Name: xml.Name{Space: muc.NSUser, Local: "x"}})
 	return c.sendPlain(ctx, op, stanza.Message{To: rj, Type: stanza.NormalMessage}, payload)
 }
+
+func (c *Client) DismissInvite(room string) error {
+	const op = "dismiss invite"
+	rj, err := roomJID(room)
+	if err != nil {
+		return fmt.Errorf("bisat: %s: room: %w: %w", op, err, ErrInvalidArgument)
+	}
+	key := rj.String()
+	c.roomsMu.Lock()
+	_, pending := c.invited[key]
+	delete(c.invited, key)
+	c.roomsMu.Unlock()
+	c.log.Debug("room invite dismissed", "event", "invite_dismissed", "room", key, "pending", pending)
+	return nil
+}

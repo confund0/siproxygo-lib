@@ -289,7 +289,7 @@ func list(t *testing.T, m *omemoManager, v Version, peers ...*omemoManager) {
 	if len(peers) > 0 {
 		bare = peers[0].bare
 	}
-	if _, _, err := m.st.applyDeviceList(bare, v, listed(ids...)); err != nil {
+	if _, _, err := m.st.applyDeviceList(bare, v, listed(ids...), 0); err != nil {
 		t.Fatal(err)
 	}
 }

@@ -819,7 +819,7 @@ func TestXEP0384_5_8_RoomPMSentCarbon(t *testing.T) {
 	twin, _ := r.n.add(t, own.bare, nil, 0)
 	meet(t, twin, omemoV2, r.bob)
 	meet(t, twin, omemoV2, own)
-	if _, _, err := own.st.applyDeviceList(own.bare, omemoV2, listed(own.own.DeviceID, twin.own.DeviceID)); err != nil {
+	if _, _, err := own.st.applyDeviceList(own.bare, omemoV2, listed(own.own.DeviceID, twin.own.DeviceID), 0); err != nil {
 		t.Fatal(err)
 	}
 	trustPeer(t, own, twin, trustTrusted)

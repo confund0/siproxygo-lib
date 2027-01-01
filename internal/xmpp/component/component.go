@@ -99,7 +99,17 @@ func Negotiator(addr jid.JID, secret []byte, recv bool) xmpp.Negotiator {
 
 		_, err = fmt.Fprintf(s.Conn(), `<handshake>%x</handshake>`, h.Sum(nil))
 		if err != nil {
-			return mask, nil, nil, err
+
+			writeErr := err
+			if tok, tokErr := d.Token(); tokErr == nil {
+				if se, ok := tok.(xml.StartElement); ok && se.Name.Local == "error" {
+					e := stream.Error{}
+					if decErr := d.DecodeElement(&e, &se); decErr == nil {
+						return mask, nil, nil, e
+					}
+				}
+			}
+			return mask, nil, nil, writeErr
 		}
 
 		tok, err := d.Token()

@@ -694,6 +694,7 @@ func TestInvalidArgument_New(t *testing.T) {
 		{"StoreKey wrong length", func(c *Config) { c.StoreKey = make([]byte, 5) }},
 		{"Store no StoreKey", func(c *Config) { c.Store = NewMemStore() }},
 		{"negative PingInterval", func(c *Config) { c.PingInterval = -1 }},
+		{"negative FirstCatchUp", func(c *Config) { c.FirstCatchUp = -1 }},
 	} {
 		cfg := testConfig()
 		tc.edit(&cfg)
