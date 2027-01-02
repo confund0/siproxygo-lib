@@ -524,12 +524,19 @@ func (m *omemoManager) publicDevice(bare string, d omemoDevice) (Device, error) 
 		}
 		pd.Trust = t.public()
 	} else if d.Pin != nil {
-
 		var err error
 		if pd.Fingerprint, err = omemo.Fingerprint(d.Pin); err != nil {
 			return Device{}, err
 		}
+		pt, err := m.st.trust(bare, d.Pin)
+		if err != nil {
+			return Device{}, err
+		}
+
 		pd.Trust = TrustVerified
+		if pt == trustUntrusted || pt == trustTrusted || pt == trustVerified {
+			pd.Trust = pt.public()
+		}
 	}
 	return pd, nil
 }

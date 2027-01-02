@@ -3,6 +3,7 @@
 package bisat
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"reflect"
@@ -342,4 +343,233 @@ func TestOMEMO_VerifyFingerprint_PinMismatchOnKeyExchange(t *testing.T) {
 			t.Fatalf("got %+v, want %+v", e, want)
 		}
 	})
+}
+
+func TestOMEMO_SetTrust_PinOnlyUntrusted(t *testing.T) {
+	eachVersion(t, func(t *testing.T, v Version) {
+		n := newOMEMONet()
+		c, _ := handlerClient(t)
+		addToNet(t, n, c)
+		bob, _ := n.add(t, omemoBob, nil, 0)
+		c.omemo.trustHook = func(d Device) Trust { t.Fatalf("trust hook asked for device %d", d.ID); return TrustUndecided }
+
+		if _, err := c.VerifyFingerprint(omemoBob, bob.own.DeviceID, fingerprint(t, bob)); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.SetTrust(omemoBob, bob.own.DeviceID, TrustUntrusted); err != nil {
+			t.Fatal(err)
+		}
+		list(t, c.omemo, v, bob)
+
+		if _, err := encryptTo(t, c.omemo, omemoBob); !errors.Is(err, ErrNoDevice) {
+			t.Fatalf("encrypt err = %v, want ErrNoDevice", err)
+		}
+		ik, err := omemo.CurveIdentity(bob.own.IK.Public())
+		if err != nil {
+			t.Fatal(err)
+		}
+		tr, err := c.omemo.st.trust(omemoBob, ik)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tr != trustUntrusted {
+			t.Fatalf("trust = %v, want untrusted", tr)
+		}
+	})
+}
+
+func TestOMEMO_SetTrust_PinOnlyUndecided(t *testing.T) {
+	eachVersion(t, func(t *testing.T, v Version) {
+		n := newOMEMONet()
+		c, _ := handlerClient(t)
+		addToNet(t, n, c)
+		bob, _ := n.add(t, omemoBob, nil, 0)
+		asked := false
+		c.omemo.trustHook = func(Device) Trust { asked = true; return TrustUndecided }
+
+		if _, err := c.VerifyFingerprint(omemoBob, bob.own.DeviceID, fingerprint(t, bob)); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.SetTrust(omemoBob, bob.own.DeviceID, TrustUndecided); err != nil {
+			t.Fatal(err)
+		}
+		list(t, c.omemo, v, bob)
+
+		if _, err := encryptTo(t, c.omemo, omemoBob); !errors.Is(err, ErrNoDevice) {
+			t.Fatalf("encrypt err = %v, want ErrNoDevice", err)
+		}
+		if !asked {
+			t.Fatal("trust hook not asked for the fresh key")
+		}
+	})
+}
+
+func TestOMEMO_SetTrust_PinOnlyUntrustedThenMismatch(t *testing.T) {
+	eachVersion(t, func(t *testing.T, v Version) {
+		n := newOMEMONet()
+		c, ch := handlerClient(t)
+		addToNet(t, n, c)
+		bob, _ := n.add(t, omemoBob, nil, 0)
+		carol, _ := n.add(t, "carol@example.net", nil, 0)
+		var asked bool
+		c.omemo.trustHook = func(Device) Trust { asked = true; return TrustTrusted }
+
+		if _, err := c.VerifyFingerprint(omemoBob, bob.own.DeviceID, fingerprint(t, carol)); err != nil {
+			t.Fatal(err)
+		}
+		waitEvent(t, ch)
+		if err := c.SetTrust(omemoBob, bob.own.DeviceID, TrustUntrusted); err != nil {
+			t.Fatal(err)
+		}
+		waitEvent(t, ch)
+		list(t, c.omemo, v, bob)
+
+		if _, err := encryptTo(t, c.omemo, omemoBob); !errors.Is(err, ErrNoDevice) {
+			t.Fatalf("encrypt err = %v, want ErrNoDevice", err)
+		}
+		if asked {
+			t.Fatal("trust hook was asked for a device that failed a pin")
+		}
+		c.flushDevices()
+		if e, ok := waitEvent(t, ch).(DevicesChanged); !ok {
+			t.Fatalf("got %#v, want DevicesChanged", e)
+		}
+		want := KeyMismatch{JID: omemoBob, Device: bob.own.DeviceID}
+		if e := waitEvent(t, ch); !reflect.DeepEqual(e, want) {
+			t.Fatalf("got %+v, want %+v", e, want)
+		}
+		ik, err := omemo.CurveIdentity(bob.own.IK.Public())
+		if err != nil {
+			t.Fatal(err)
+		}
+		tr, err := c.omemo.st.trust(omemoBob, ik)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tr != trustHeld {
+			t.Fatalf("trust = %v, want held", tr)
+		}
+	})
+}
+
+func TestOMEMO_SetTrust_PinOnlyUntrustedKnownDevices(t *testing.T) {
+	t.Parallel()
+	c, _ := handlerClient(t)
+	fpIn := strings.Repeat("ab", 32)
+	key, ok := parseFingerprint(fpIn)
+	if !ok {
+		t.Fatal("bad test fingerprint")
+	}
+	fp, err := omemo.Fingerprint(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.VerifyFingerprint(omemoBob, 1, fpIn); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.SetTrust(omemoBob, 1, TrustUntrusted); err != nil {
+		t.Fatal(err)
+	}
+	known, err := c.KnownDevices(omemoBob)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, d := range known {
+		if d.ID == 1 {
+			found = true
+			if d.Trust != TrustUntrusted || d.Fingerprint != fp {
+				t.Fatalf("device 1 = %+v, want untrusted with fingerprint %q", d, fp)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("KnownDevices = %+v, want device 1", known)
+	}
+	if err := c.SetTrust(omemoBob, 1, TrustTrusted); err != nil {
+		t.Fatalf("second SetTrust: %v", err)
+	}
+}
+
+func TestOMEMO_SetTrust_PinOnlyUndecidedKeepsHeld(t *testing.T) {
+	t.Parallel()
+	c, _ := handlerClient(t)
+	st := c.omemo.st
+	k := bytes.Repeat([]byte{7}, 32)
+	x := bytes.Repeat([]byte{9}, 32)
+	if _, err := st.pin(omemoBob, 2, x); err != nil {
+		t.Fatal(err)
+	}
+	if _, mismatch, err := st.setIK(omemoBob, 2, k); err != nil || !mismatch {
+		t.Fatalf("setIK(2) = %v, %v, want a mismatch", mismatch, err)
+	}
+	if tr, err := st.trust(omemoBob, k); err != nil || tr != trustHeld {
+		t.Fatalf("setup: trust of k = %v, %v, want held", tr, err)
+	}
+	fp, err := omemo.Fingerprint(k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.VerifyFingerprint(omemoBob, 1, fp); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.SetTrust(omemoBob, 1, TrustUndecided); err != nil {
+		t.Fatal(err)
+	}
+	if tr, err := st.trust(omemoBob, k); err != nil || tr != trustHeld {
+		t.Fatalf("trust of k after SetTrust(undecided) on device 1 = %v, %v, want held", tr, err)
+	}
+}
+
+func TestOMEMO_SetTrust_PinMatchOnHeldKey(t *testing.T) {
+	t.Parallel()
+	c, _ := handlerClient(t)
+	st := c.omemo.st
+	k := bytes.Repeat([]byte{7}, 32)
+	x := bytes.Repeat([]byte{9}, 32)
+	if _, err := st.pin(omemoBob, 2, x); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := st.setIK(omemoBob, 2, k); err != nil {
+		t.Fatal(err)
+	}
+	fp, err := omemo.Fingerprint(k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.VerifyFingerprint(omemoBob, 1, fp); err != nil {
+		t.Fatal(err)
+	}
+	if _, mismatch, err := st.setIK(omemoBob, 1, k); err != nil || mismatch {
+		t.Fatalf("setIK(1) = %v, %v, want a match", mismatch, err)
+	}
+	if tr, err := st.trust(omemoBob, k); err != nil || tr != trustVerified {
+		t.Fatalf("trust of k after a pin match = %v, %v, want verified", tr, err)
+	}
+}
+
+func TestOMEMO_SetTrust_PinMatchOnTrustedKey(t *testing.T) {
+	t.Parallel()
+	c, _ := handlerClient(t)
+	st := c.omemo.st
+	k := bytes.Repeat([]byte{7}, 32)
+	if _, _, err := st.setIK(omemoBob, 2, k); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.setTrust(omemoBob, 2, trustTrusted); err != nil {
+		t.Fatal(err)
+	}
+	fp, err := omemo.Fingerprint(k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.VerifyFingerprint(omemoBob, 1, fp); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := st.setIK(omemoBob, 1, k); err != nil {
+		t.Fatal(err)
+	}
+	if tr, err := st.trust(omemoBob, k); err != nil || tr != trustVerified {
+		t.Fatalf("trust of k after a pin match = %v, %v, want verified", tr, err)
+	}
 }

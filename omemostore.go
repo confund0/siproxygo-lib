@@ -1039,7 +1039,14 @@ func (s omemoStore) setIK(bare string, rid uint32, curveIK []byte) (changed, pin
 		pinMismatch = !bytes.Equal(pin, curveIK)
 		switch {
 		case !pinMismatch:
-			ops = append(ops, s.trustOp(bare, curveIK, trustVerified))
+
+			cur, err := s.trust(bare, curveIK)
+			if err != nil {
+				return false, false, err
+			}
+			if cur != trustUntrusted {
+				ops = append(ops, s.trustOp(bare, curveIK, trustVerified))
+			}
 		default:
 
 			cur, err := s.trust(bare, curveIK)
@@ -1193,8 +1200,11 @@ func (s omemoStore) setTrust(bare string, rid uint32, t omemoTrust) error {
 		return err
 	}
 	i, found := findDevice(devs, rid)
-	if !found || devs[i].IK == nil {
+	if !found || (devs[i].IK == nil && devs[i].Pin == nil) {
 		return errOMEMOUnknownDevice
+	}
+	if devs[i].IK == nil {
+		return s.setTrustPinned(bare, devs, i, rid, t)
 	}
 	if t == trustUndecided {
 		cur, err := s.trust(bare, devs[i].IK)
@@ -1210,6 +1220,31 @@ func (s omemoStore) setTrust(bare string, rid uint32, t omemoTrust) error {
 		return err
 	}
 	s.log.Debug("omemo trust set", "event", "omemo_trust_set", "jk", s.logJK(bare), "device_id", rid, "trust", t)
+	return nil
+}
+
+func (s omemoStore) setTrustPinned(bare string, devs []omemoDevice, i int, rid uint32, t omemoTrust) error {
+	pin := devs[i].Pin
+	if t != trustUndecided {
+		if err := s.s.batch([]Op{s.trustOp(bare, pin, t)}); err != nil {
+			return err
+		}
+		s.log.Debug("omemo pin trust", "event", "omemo_pin_trust", "jk", s.logJK(bare), "device_id", rid, "trust", t)
+		return nil
+	}
+	cur, err := s.trust(bare, pin)
+	if err != nil {
+		return err
+	}
+	devs[i].Pin = nil
+	ops := []Op{s.devicesOp(bare, devs)}
+	if cur != trustHeld {
+		ops = append(ops, s.trustOp(bare, pin, trustUndecided))
+	}
+	if err := s.s.batch(ops); err != nil {
+		return err
+	}
+	s.log.Debug("omemo pin trust", "event", "omemo_pin_trust", "jk", s.logJK(bare), "device_id", rid, "trust", t)
 	return nil
 }
 

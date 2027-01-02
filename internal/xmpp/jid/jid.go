@@ -14,7 +14,10 @@ import (
 	"unicode/utf8"
 
 	"golang.org/x/net/idna"
+	"golang.org/x/text/secure/bidirule"
 	"golang.org/x/text/secure/precis"
+	"golang.org/x/text/unicode/bidi"
+	"golang.org/x/text/unicode/norm"
 )
 
 var (
@@ -26,6 +29,21 @@ var (
 	errNoLocalpart        = errors.New("the localpart must be larger than 0 bytes")
 	errNoResourcepart     = errors.New("the resourcepart must be larger than 0 bytes")
 )
+
+var localpartProfile = precis.NewIdentifier(precis.FoldWidth, precis.LowerCase(), precis.Norm(norm.NFC))
+
+func appendLocalpart(dst, localpart []byte) ([]byte, error) {
+	start := len(dst)
+	dst, err := localpartProfile.Append(dst, localpart)
+	if err != nil {
+		return dst, err
+	}
+	mapped := dst[start:]
+	if bidirule.Direction(mapped) == bidi.RightToLeft && !bidirule.Valid(mapped) {
+		return dst, bidirule.ErrInvalid
+	}
+	return dst, nil
+}
 
 type JID struct {
 	locallen  int
@@ -70,7 +88,7 @@ func New(localpart, domainpart, resourcepart string) (JID, error) {
 	data := make([]byte, 0, len(localpart)+len(domainpart)+len(resourcepart))
 
 	if localpart != "" {
-		data, err = precis.UsernameCaseMapped.Append(data, []byte(localpart))
+		data, err = appendLocalpart(data, []byte(localpart))
 		if err != nil {
 			return JID{}, err
 		}
@@ -110,7 +128,7 @@ func (j JID) WithLocal(localpart string) (JID, error) {
 		if !utf8.ValidString(localpart) {
 			return j, errInvalidUTF8
 		}
-		data, err = precis.UsernameCaseMapped.Append(data, []byte(localpart))
+		data, err = appendLocalpart(data, []byte(localpart))
 		if err != nil {
 			return j, err
 		}

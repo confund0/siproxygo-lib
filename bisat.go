@@ -102,6 +102,8 @@ type Config struct {
 
 	PingInterval time.Duration
 	PingTimeout  time.Duration
+
+	Priority int8
 }
 
 type Client struct {
@@ -137,6 +139,7 @@ type Client struct {
 	pingTimeout   time.Duration
 	handshakeWait time.Duration
 	firstCatchUp  int
+	priority      int8
 
 	retryDelay   func(n int) time.Duration
 	shortSession time.Duration
@@ -468,6 +471,7 @@ func New(cfg Config) (*Client, error) {
 	c.pingInterval = cmp.Or(cfg.PingInterval, defaultPingInterval)
 	c.pingTimeout = cmp.Or(cfg.PingTimeout, defaultPingTimeout)
 	c.firstCatchUp = min(cfg.FirstCatchUp, mamPageMax)
+	c.priority = cfg.Priority
 	c.decryptSlots = make(chan struct{}, max(runtime.GOMAXPROCS(0), 2))
 
 	c.peerCaps = make(map[string]capsRef)
@@ -1030,6 +1034,9 @@ func (c *Client) presencePayload(show, status string, idle time.Time) xml.TokenR
 	}
 	if status != "" {
 		els = append(els, xmlstream.Wrap(xmlstream.Token(xml.CharData(status)), xml.StartElement{Name: xml.Name{Local: "status"}}))
+	}
+	if c.priority != 0 {
+		els = append(els, xmlstream.Wrap(xmlstream.Token(xml.CharData(strconv.Itoa(int(c.priority)))), xml.StartElement{Name: xml.Name{Local: "priority"}}))
 	}
 	if el := idleElement(idle); el != nil {
 		els = append(els, el)

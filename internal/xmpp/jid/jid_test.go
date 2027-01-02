@@ -61,6 +61,37 @@ func TestValidJIDs(t *testing.T) {
 	}
 }
 
+func TestRFC7622_3_3_2_BidiOnlyRTL(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		jid  string
+		lp   string
+	}{
+		{"ltr_digit_then_cjk", "36区@conference.conversations.im", "36区"},
+		{"ltr_digit_then_cyrillic", "1-прум-23з@x.im", "1-прум-23з"},
+		{"ltr_digit_start", "1alice@x.im", "1alice"},
+		{"cjk_then_digit", "区36@x.im", "区36"},
+		{"valid_rtl", "אב@example.net", "אב"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			j, err := jid.Parse(tc.jid)
+			if err != nil {
+				t.Fatalf("Parse(%q) = %v, want no error", tc.jid, err)
+			}
+			if got := j.Localpart(); got != tc.lp {
+				t.Errorf("Localpart() = %q, want %q", got, tc.lp)
+			}
+		})
+	}
+
+	t.Run("rtl_breaks_5893", func(t *testing.T) {
+
+		if _, err := jid.Parse("אa1@example.net"); err == nil {
+			t.Fatal("Parse(rtl then ltr) succeeded, want a Bidi Rule error")
+		}
+	})
+}
+
 var invalidutf8 = string([]byte{0xff, 0xfe, 0xfd})
 
 var invalidJIDs = [...]string{

@@ -1784,6 +1784,45 @@ func peerPresences(t *testing.T, n int, send func(context.Context, *Client) erro
 	return out
 }
 
+func TestRFC6121_4_7_2_3_PriorityElement(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		priority int8
+		want     []string
+	}{
+		{-1, []string{"-1"}},
+		{0, nil},
+		{127, []string{"127"}},
+		{-128, []string{"-128"}},
+	} {
+		cfg := testConfig()
+		cfg.Priority = tc.priority
+		c, err := New(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sess, peer := pipeSession(t, c)
+		c.mu.Lock()
+		c.sess, c.state = sess, StateConnected
+		c.mu.Unlock()
+		errc := make(chan error, 1)
+		go func() { errc <- c.SetPresence(context.Background(), "", "") }()
+		if err := peer.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		var p sentPresence
+		if err := xml.NewDecoder(peer).Decode(&p); err != nil {
+			t.Fatal(err)
+		}
+		if err := <-errc; err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(p.Priority, tc.want) {
+			t.Fatalf("priority %d: got %v, want %v", tc.priority, p.Priority, tc.want)
+		}
+	}
+}
+
 func TestRFC6121_3_1_1_SubscribeToBareJID(t *testing.T) {
 	t.Parallel()
 	p := peerPresences(t, 1, func(ctx context.Context, c *Client) error {
