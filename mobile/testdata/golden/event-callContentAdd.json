@@ -1,0 +1,10 @@
+{
+  "sid": "sid1",
+  "media": [
+    "video"
+  ],
+  "mids": [
+    "mid1"
+  ],
+  "withdrawn": true
+}

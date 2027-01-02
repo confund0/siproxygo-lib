@@ -1,0 +1,6 @@
+{
+  "room": "room@conference.localhost",
+  "subject": "Welcome",
+  "from": "bob@localhost/phone",
+  "delay": 1767225600000
+}

@@ -1,0 +1,14 @@
+{
+  "id": "0123456789abcdef",
+  "op": "IceServers",
+  "value": {
+    "relayOnly": true,
+    "servers": [
+      {
+        "url": "turn:127.0.0.1:40123?transport=tcp",
+        "username": "u1",
+        "password": "p1"
+      }
+    ]
+  }
+}

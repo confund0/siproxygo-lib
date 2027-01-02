@@ -1,0 +1,13 @@
+{
+  "id": "0123456789abcdef",
+  "op": "OutageStatus",
+  "value": {
+    "outage": true,
+    "planned": true,
+    "beginning": 1767225600000,
+    "expectedEnd": 1767229200000,
+    "message": {
+      "en": "Down for maintenance"
+    }
+  }
+}

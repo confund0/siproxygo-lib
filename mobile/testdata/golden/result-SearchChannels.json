@@ -1,0 +1,21 @@
+{
+  "id": "0123456789abcdef",
+  "op": "SearchChannels",
+  "value": {
+    "channels": [
+      {
+        "address": "room@conference.localhost",
+        "name": "Room Name",
+        "description": "desc",
+        "language": "en",
+        "users": 5,
+        "serviceType": "xep-0045",
+        "open": true,
+        "anonymity": "none"
+      }
+    ],
+    "first": "f1",
+    "last": "l1",
+    "total": 10
+  }
+}

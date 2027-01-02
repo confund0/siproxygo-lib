@@ -1,0 +1,47 @@
+{
+  "id": "0123456789abcdef",
+  "op": "JoinRoom",
+  "value": {
+    "jid": "room@conference.localhost",
+    "nick": "alice",
+    "state": "joined",
+    "subject": "room subject",
+    "info": {
+      "identities": [
+        {
+          "category": "conference",
+          "type": "text",
+          "name": "Name1",
+          "lang": "en"
+        }
+      ],
+      "features": [
+        "muc_persistent"
+      ],
+      "forms": [
+        {
+          "type": "muc#roominfo",
+          "fields": {
+            "muc#roominfo_desc": [
+              "d"
+            ]
+          }
+        }
+      ]
+    },
+    "codes": [
+      110,
+      210
+    ],
+    "occupant": {
+      "nick": "alice",
+      "jid": "alice@localhost/alice",
+      "affiliation": "owner",
+      "role": "moderator",
+      "show": "chat",
+      "status": "here",
+      "self": true,
+      "occupantId": "occ1"
+    }
+  }
+}

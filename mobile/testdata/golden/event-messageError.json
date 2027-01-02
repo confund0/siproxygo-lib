@@ -1,0 +1,12 @@
+{
+  "id": "msg3",
+  "from": "bob@localhost/phone",
+  "type": "groupchat",
+  "error": {
+    "code": "stanza",
+    "condition": "item-not-found",
+    "text": "item-not-found: not found",
+    "serverText": "not found",
+    "appCondition": "app-cond"
+  }
+}

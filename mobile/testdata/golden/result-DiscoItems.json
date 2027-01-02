@@ -1,0 +1,11 @@
+{
+  "id": "0123456789abcdef",
+  "op": "DiscoItems",
+  "value": [
+    {
+      "jid": "conference.localhost",
+      "node": "node1",
+      "name": "Name1"
+    }
+  ]
+}

@@ -1,0 +1,18 @@
+{
+  "room": "room@conference.localhost",
+  "occupant": {
+    "nick": "bob",
+    "jid": "bob@localhost/phone",
+    "affiliation": "member",
+    "role": "participant",
+    "show": "chat",
+    "status": "here",
+    "self": true,
+    "occupantId": "occ1"
+  },
+  "available": true,
+  "newNick": "newbob",
+  "codes": [
+    303
+  ]
+}

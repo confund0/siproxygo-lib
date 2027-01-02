@@ -1,0 +1,15 @@
+{
+  "bookmark": {
+    "room": "room@conference.localhost",
+    "name": "Team Room",
+    "nick": "alice",
+    "password": "secret",
+    "autojoin": true,
+    "groups": [
+      "friends"
+    ],
+    "extensions": "\u003cx/\u003e"
+  },
+  "removed": true,
+  "all": true
+}

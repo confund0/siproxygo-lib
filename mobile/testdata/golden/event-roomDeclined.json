@@ -1,0 +1,5 @@
+{
+  "room": "room@conference.localhost",
+  "from": "bob@localhost/phone",
+  "reason": "not interested"
+}

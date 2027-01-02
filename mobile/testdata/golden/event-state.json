@@ -1,0 +1,18 @@
+{
+  "state": "connected",
+  "error": {
+    "code": "rateLimited",
+    "condition": "undefined-condition",
+    "status": 404,
+    "text": "undefined-condition: chain text\nstatus 404 Not Found\nbisat: several resources can take the file\nbisat: server certificate not trusted (spki 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcd): cert check failed\nbisat: rate limited, retry after 1.5s",
+    "serverText": "chain text",
+    "jids": [
+      "bob@localhost/phone"
+    ],
+    "spki": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcd",
+    "appCondition": "chain-app",
+    "retryAfterMs": 1500
+  },
+  "resumed": true,
+  "jid": "alice@localhost/alice"
+}

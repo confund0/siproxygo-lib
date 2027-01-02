@@ -1,0 +1,13 @@
+{
+  "id": "0123456789abcdef",
+  "op": "SetArchivePrefs",
+  "value": {
+    "default": "roster",
+    "always": [
+      "bob@localhost/phone"
+    ],
+    "never": [
+      "alice@localhost/alice"
+    ]
+  }
+}

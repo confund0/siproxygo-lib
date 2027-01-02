@@ -1,0 +1,5 @@
+{
+  "id": "0123456789abcdef",
+  "op": "SendRoomMessage",
+  "value": "msgid3"
+}

@@ -1,0 +1,11 @@
+{
+  "sid": "sid1",
+  "from": "bob@localhost/phone",
+  "media": [
+    "audio"
+  ],
+  "delay": 1767225600000,
+  "reason": "expired",
+  "text": "too late",
+  "elsewhere": true
+}

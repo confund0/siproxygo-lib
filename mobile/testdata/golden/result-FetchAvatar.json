@@ -1,0 +1,7 @@
+{
+  "id": "0123456789abcdef",
+  "op": "FetchAvatar",
+  "value": {
+    "bytes": 2048
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "item": {
+    "jid": "bob@localhost",
+    "name": "Bob",
+    "groups": [
+      "friends"
+    ],
+    "subscription": "both",
+    "ask": true
+  },
+  "removed": true
+}

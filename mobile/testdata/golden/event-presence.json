@@ -1,0 +1,8 @@
+{
+  "from": "bob@localhost/phone",
+  "available": true,
+  "show": "away",
+  "status": "brb",
+  "priority": 5,
+  "since": 1767225600000
+}

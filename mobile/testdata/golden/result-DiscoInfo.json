@@ -1,0 +1,27 @@
+{
+  "id": "0123456789abcdef",
+  "op": "DiscoInfo",
+  "value": {
+    "identities": [
+      {
+        "category": "conference",
+        "type": "text",
+        "name": "Name1",
+        "lang": "en"
+      }
+    ],
+    "features": [
+      "muc_persistent"
+    ],
+    "forms": [
+      {
+        "type": "muc#roominfo",
+        "fields": {
+          "muc#roominfo_desc": [
+            "d"
+          ]
+        }
+      }
+    ]
+  }
+}

@@ -1,0 +1,53 @@
+{
+  "room": "room@conference.localhost",
+  "nick": "alice",
+  "codes": [
+    201
+  ],
+  "rejoin": true,
+  "occupant": {
+    "nick": "bob",
+    "jid": "bob@localhost/phone",
+    "affiliation": "member",
+    "role": "participant",
+    "show": "chat",
+    "status": "here",
+    "self": true,
+    "occupantId": "occ1"
+  },
+  "occupants": [
+    {
+      "nick": "bob",
+      "jid": "bob@localhost/phone",
+      "affiliation": "member",
+      "role": "participant",
+      "show": "chat",
+      "status": "here",
+      "self": true,
+      "occupantId": "occ1"
+    }
+  ],
+  "info": {
+    "identities": [
+      {
+        "category": "conference",
+        "type": "text",
+        "name": "Room",
+        "lang": "en"
+      }
+    ],
+    "features": [
+      "http://jabber.org/protocol/muc"
+    ],
+    "forms": [
+      {
+        "type": "http://jabber.org/protocol/muc#roominfo",
+        "fields": {
+          "muc#roominfo_occupants": [
+            "5"
+          ]
+        }
+      }
+    ]
+  }
+}

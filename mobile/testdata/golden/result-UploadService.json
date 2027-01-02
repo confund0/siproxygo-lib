@@ -1,0 +1,8 @@
+{
+  "id": "0123456789abcdef",
+  "op": "UploadService",
+  "value": {
+    "jid": "upload.localhost",
+    "maxSize": 1048576
+  }
+}

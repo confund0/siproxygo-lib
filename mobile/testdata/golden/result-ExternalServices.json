@@ -1,0 +1,17 @@
+{
+  "id": "0123456789abcdef",
+  "op": "ExternalServices",
+  "value": [
+    {
+      "type": "turn",
+      "host": "turn.localhost",
+      "port": 3478,
+      "transport": "udp",
+      "username": "u1",
+      "password": "p1",
+      "expires": 1767225600000,
+      "restricted": true,
+      "name": "TURN1"
+    }
+  ]
+}

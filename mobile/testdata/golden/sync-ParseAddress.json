@@ -1,0 +1,31 @@
+{
+  "value": {
+    "kind": "room",
+    "address": "room@conference.localhost",
+    "action": "join",
+    "body": "hi",
+    "password": "secret",
+    "preauth": "tok1",
+    "name": "Alice",
+    "ibr": true,
+    "omemo": [
+      {
+        "device": 1,
+        "fingerprint": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcd"
+      }
+    ],
+    "room": {
+      "exists": true,
+      "name": "Room Name",
+      "public": true,
+      "membersOnly": true,
+      "passwordProtected": true,
+      "nonAnonymous": true,
+      "description": "room desc",
+      "subject": "room subject",
+      "occupants": 3,
+      "avatarHash": "roomhash1"
+    }
+  },
+  "error": null
+}

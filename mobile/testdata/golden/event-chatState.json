@@ -1,0 +1,6 @@
+{
+  "from": "bob@localhost/phone",
+  "to": "alice@localhost/alice",
+  "state": "composing",
+  "sent": true
+}

@@ -1,0 +1,19 @@
+{
+  "id": "0123456789abcdef",
+  "op": "ExecuteCommand",
+  "value": {
+    "status": "completed",
+    "sessionId": "sess1",
+    "fields": {
+      "var1": [
+        "v1"
+      ]
+    },
+    "notes": [
+      {
+        "type": "info",
+        "text": "note text"
+      }
+    ]
+  }
+}

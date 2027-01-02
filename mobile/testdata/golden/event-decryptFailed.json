@@ -1,0 +1,30 @@
+{
+  "from": "bob@localhost/phone",
+  "to": "alice@localhost/alice",
+  "id": "msg4",
+  "type": "groupchat",
+  "sent": true,
+  "roomSource": "groupchat",
+  "stanzaId": "stanza2",
+  "delay": 1767225600000,
+  "error": {
+    "code": "rateLimited",
+    "condition": "undefined-condition",
+    "status": 404,
+    "text": "undefined-condition: chain text\nstatus 404 Not Found\nbisat: several resources can take the file\nbisat: server certificate not trusted (spki 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcd): cert check failed\nbisat: rate limited, retry after 1.5s",
+    "serverText": "chain text",
+    "jids": [
+      "bob@localhost/phone"
+    ],
+    "spki": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcd",
+    "appCondition": "chain-app",
+    "retryAfterMs": 1500
+  },
+  "reason": "failed",
+  "device": 7,
+  "version": 2,
+  "namespace": "urn:xmpp:omemo:2",
+  "jid": "carol@localhost",
+  "occupantId": "occ2",
+  "source": "catchUp"
+}

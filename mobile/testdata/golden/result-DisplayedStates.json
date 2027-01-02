@@ -1,0 +1,10 @@
+{
+  "id": "0123456789abcdef",
+  "op": "DisplayedStates",
+  "value": [
+    {
+      "chat": "bob@localhost/phone",
+      "stanzaId": "sid1"
+    }
+  ]
+}

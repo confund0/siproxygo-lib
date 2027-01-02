@@ -1,0 +1,8 @@
+{
+  "id": "0123456789abcdef",
+  "op": "AcceptFile",
+  "value": {
+    "bytes": 2048,
+    "verified": true
+  }
+}

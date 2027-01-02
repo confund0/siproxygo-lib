@@ -1,0 +1,26 @@
+{
+  "room": "room@conference.localhost",
+  "info": {
+    "identities": [
+      {
+        "category": "conference",
+        "type": "text",
+        "name": "Room",
+        "lang": "en"
+      }
+    ],
+    "features": [
+      "http://jabber.org/protocol/muc"
+    ],
+    "forms": [
+      {
+        "type": "http://jabber.org/protocol/muc#roominfo",
+        "fields": {
+          "muc#roominfo_occupants": [
+            "5"
+          ]
+        }
+      }
+    ]
+  }
+}

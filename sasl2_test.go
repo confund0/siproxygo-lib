@@ -261,6 +261,7 @@ func TestXEP0386_3_2_CarbonsNotEnabledTwice(t *testing.T) {
 func TestXEP0386_4_TagNoPrivateInfo(t *testing.T) {
 	t.Parallel()
 	cfg := bareConfig()
+	cfg.ClientName = "bisat"
 	c, err := New(cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -288,6 +289,36 @@ func TestXEP0386_4_TagNoPrivateInfo(t *testing.T) {
 	}
 	if strings.Contains(written, "<device") {
 		t.Errorf("want no device element, got %q", written)
+	}
+}
+
+func TestXEP0386_4_NoTagOrSoftwareWithoutClientName(t *testing.T) {
+	t.Parallel()
+	cfg := bareConfig()
+	c, err := New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { c.Close() })
+	c.omemo.backends = nil
+	inline := `<inline><bind xmlns='urn:xmpp:bind:0'/></inline>`
+	success := `<success xmlns='urn:xmpp:sasl:2'><bound xmlns='urn:xmpp:bind:0'/>` +
+		`<authorization-identifier>alice@example.net/bisat~1</authorization-identifier></success><stream:features/>`
+	conn, p := newSASL2Peer(t, inline, success, nil)
+	sasl2TestOpen(c, conn)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := c.Connect(ctx); err != nil {
+		t.Fatal(err)
+	}
+	p.mu.Lock()
+	written := p.written.String()
+	p.mu.Unlock()
+	if strings.Contains(written, "<tag") {
+		t.Errorf("want no tag element, got %q", written)
+	}
+	if strings.Contains(written, "<software") {
+		t.Errorf("want no software element, got %q", written)
 	}
 }
 

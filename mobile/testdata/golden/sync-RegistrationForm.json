@@ -1,0 +1,34 @@
+{
+  "value": {
+    "form": {
+      "fields": [
+        {
+          "var": "field1",
+          "type": "text-single",
+          "label": "Label 1",
+          "values": [
+            "v1"
+          ],
+          "options": [
+            {
+              "label": "Opt Label",
+              "value": "optval"
+            }
+          ],
+          "required": true,
+          "media": [
+            {
+              "type": "image/png",
+              "uri": "cid:1",
+              "data": "AQID"
+            }
+          ]
+        }
+      ]
+    },
+    "legacy": true,
+    "instructions": "Some instructions",
+    "url": "https://localhost/register"
+  },
+  "error": null
+}

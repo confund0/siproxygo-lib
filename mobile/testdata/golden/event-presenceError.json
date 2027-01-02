@@ -1,0 +1,11 @@
+{
+  "from": "bob@localhost",
+  "error": {
+    "code": "stanza",
+    "condition": "not-authorized",
+    "text": "not-authorized: denied",
+    "serverText": "denied",
+    "appCondition": "app-cond"
+  },
+  "id": "id1"
+}

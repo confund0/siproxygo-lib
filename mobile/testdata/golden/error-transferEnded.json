@@ -1,0 +1,13 @@
+{
+  "code": "rateLimited",
+  "condition": "cancel",
+  "status": 404,
+  "text": "peer text",
+  "jids": [
+    "bob@localhost/phone"
+  ],
+  "by": "peer",
+  "spki": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcd",
+  "appCondition": "chain-app",
+  "retryAfterMs": 1500
+}

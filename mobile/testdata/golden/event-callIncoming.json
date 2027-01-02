@@ -1,0 +1,10 @@
+{
+  "sid": "sid1",
+  "from": "bob@localhost/phone",
+  "media": [
+    "audio",
+    "video"
+  ],
+  "delay": 1767225600000,
+  "replaces": "sid0"
+}

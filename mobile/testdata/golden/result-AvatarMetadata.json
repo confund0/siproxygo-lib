@@ -1,0 +1,11 @@
+{
+  "id": "0123456789abcdef",
+  "op": "AvatarMetadata",
+  "value": {
+    "jid": "bob@localhost/phone",
+    "hash": "deadbeef",
+    "type": "image/png",
+    "source": "pep",
+    "room": true
+  }
+}

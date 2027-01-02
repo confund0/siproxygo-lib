@@ -1,0 +1,7 @@
+{
+  "sid": "sid1",
+  "reason": "busy",
+  "text": "busy now",
+  "by": "peer",
+  "elsewhere": true
+}

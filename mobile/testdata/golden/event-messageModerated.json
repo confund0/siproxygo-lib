@@ -1,0 +1,11 @@
+{
+  "id": "mod1",
+  "room": "room@conference.localhost",
+  "target": "target3",
+  "by": "admin",
+  "byOccupantId": "occ3",
+  "reason": "spam",
+  "stanzaId": "stanza4",
+  "delay": 1767225600000,
+  "source": "catchUp"
+}

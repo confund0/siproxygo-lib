@@ -140,8 +140,8 @@ func TestXEP0030_3_1_OwnInfo(t *testing.T) {
 	if typ != "result" || len(inf.Identity) != 1 {
 		t.Fatalf("got %s, want a result with one identity", out)
 	}
-	if id := inf.Identity[0]; id.Category != "client" || id.Type != "phone" || id.Name != "bisat" {
-		t.Fatalf("identity %+v, want client/phone/bisat", id)
+	if id := inf.Identity[0]; id.Category != "client" || id.Type != "phone" || id.Name != "" {
+		t.Fatalf("identity %+v, want client/phone/no name", id)
 	}
 	var features []string
 	for _, f := range inf.Features {
@@ -160,16 +160,52 @@ func TestXEP0030_3_1_OwnInfo(t *testing.T) {
 	}
 }
 
+func TestXEP0030_3_1_OwnInfoClientName(t *testing.T) {
+	t.Parallel()
+	cfg := testConfig()
+	cfg.ClientName = "bisat"
+	c, err := New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := feedOut(t, c, `<iq xmlns="jabber:client" type="get" id="d1" from="bob@example.net/x"><query xmlns="http://jabber.org/protocol/disco#info"/></iq>`)
+	_, inf := ownInfoReply(t, out)
+	if len(inf.Identity) != 1 || inf.Identity[0].Name != "bisat" {
+		t.Fatalf("identity %+v, want name bisat", inf.Identity)
+	}
+}
+
 func TestXEP0115_6_1_CapsInPresence(t *testing.T) {
 	t.Parallel()
 	want := []sentCaps{{Hash: "sha-1", Node: defaultCapsNode}}
 
-	c, err := New(testConfig())
+	c, caps := startCaps(t, testConfig())
+	want[0].Ver = c.capsVer
+	if c.capsVer == "" || !reflect.DeepEqual(caps, want) {
+		t.Fatalf("start presence caps %+v, want %+v", caps, want)
+	}
+
+	ps := peerPresences(t, 2, func(ctx context.Context, c *Client) error {
+		if err := c.SetPresence(ctx, "away", ""); err != nil {
+			return err
+		}
+		return c.Subscribe(ctx, "bob@example.net", "")
+	})
+	if !reflect.DeepEqual(ps[0].Caps, want) {
+		t.Fatalf("SetPresence caps %+v, want %+v", ps[0].Caps, want)
+	}
+	if ps[1].Caps != nil {
+		t.Fatalf("Subscribe caps %+v, want none", ps[1].Caps)
+	}
+}
+
+func startCaps(t *testing.T, cfg Config) (*Client, []sentCaps) {
+	t.Helper()
+	c, err := New(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
 	sess, peer := pipeSession(t, c)
-	want[0].Ver = c.capsVer
 	errc := make(chan error, 1)
 	go func() { errc <- c.start(context.Background(), sess) }()
 	if err := peer.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
@@ -190,21 +226,18 @@ func TestXEP0115_6_1_CapsInPresence(t *testing.T) {
 	if err := <-errc; err != nil {
 		t.Fatal(err)
 	}
-	if c.capsVer == "" || !reflect.DeepEqual(p.Caps, want) {
-		t.Fatalf("start presence caps %+v, want %+v", p.Caps, want)
-	}
+	return c, p.Caps
+}
 
-	ps := peerPresences(t, 2, func(ctx context.Context, c *Client) error {
-		if err := c.SetPresence(ctx, "away", ""); err != nil {
-			return err
-		}
-		return c.Subscribe(ctx, "bob@example.net", "")
-	})
-	if !reflect.DeepEqual(ps[0].Caps, want) {
-		t.Fatalf("SetPresence caps %+v, want %+v", ps[0].Caps, want)
+func TestXEP0115_6_1_CapsNodeDefaultAndOverride(t *testing.T) {
+	t.Parallel()
+	if _, caps := startCaps(t, testConfig()); len(caps) != 1 || caps[0].Node != "urn:xmpp:caps" {
+		t.Fatalf("caps %+v, want node urn:xmpp:caps", caps)
 	}
-	if ps[1].Caps != nil {
-		t.Fatalf("Subscribe caps %+v, want none", ps[1].Caps)
+	cfg := testConfig()
+	cfg.CapsNode = "urn:example:my-node"
+	if _, caps := startCaps(t, cfg); len(caps) != 1 || caps[0].Node != "urn:example:my-node" {
+		t.Fatalf("caps %+v, want node urn:example:my-node", caps)
 	}
 }
 

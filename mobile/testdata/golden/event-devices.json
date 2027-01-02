@@ -1,0 +1,13 @@
+{
+  "jid": "bob@localhost",
+  "devices": [
+    {
+      "id": 7,
+      "fingerprint": "ab12cd34",
+      "trust": "verified",
+      "active": true,
+      "label": "phone",
+      "lastSeen": 1767225600000
+    }
+  ]
+}

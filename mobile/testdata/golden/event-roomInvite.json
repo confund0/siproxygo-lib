@@ -1,0 +1,10 @@
+{
+  "room": "room@conference.localhost",
+  "from": "bob@localhost/phone",
+  "reason": "join us",
+  "password": "secret",
+  "direct": true,
+  "continue": true,
+  "thread": "thread1",
+  "unchecked": true
+}

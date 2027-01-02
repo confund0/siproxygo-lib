@@ -1,0 +1,45 @@
+{
+  "id": "msg1",
+  "from": "bob@localhost/phone",
+  "to": "alice@localhost/alice",
+  "type": "chat",
+  "body": "hello",
+  "originId": "origin1",
+  "stanzaId": "stanza1",
+  "sent": true,
+  "roomSource": "private",
+  "delay": 1767225600000,
+  "device": 7,
+  "version": 2,
+  "trust": 3,
+  "fingerprint": "ab12cd34",
+  "markable": true,
+  "files": [
+    {
+      "id": "file1",
+      "disposition": "attachment",
+      "name": "photo.jpg",
+      "mediaType": "image/jpeg",
+      "desc": "a photo",
+      "size": 2048,
+      "width": 800,
+      "height": 600,
+      "length": 5000,
+      "hashes": {
+        "sha-256": "AQI="
+      },
+      "urls": [
+        "https://upload.localhost/file1"
+      ]
+    }
+  ],
+  "attachTo": "attach1",
+  "replace": "replace1",
+  "replyTo": "bob@localhost",
+  "replyId": "reply1",
+  "replyFallback": "\u003e quoted\n",
+  "occupantId": "occ1",
+  "jid": "bob@localhost",
+  "refId": "origin1",
+  "source": "catchUp"
+}

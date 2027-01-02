@@ -1,0 +1,9 @@
+{
+  "id": "0123456789abcdef",
+  "op": "CreateInvite",
+  "value": {
+    "uri": "xmpp:alice@localhost?roster;preauth=tok1",
+    "landingUrl": "https://localhost/land",
+    "expires": 1767225600000
+  }
+}

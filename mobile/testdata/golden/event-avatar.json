@@ -1,0 +1,7 @@
+{
+  "jid": "room@conference.localhost/bob",
+  "hash": "abcdef0123456789",
+  "type": "image/png",
+  "source": "vcard",
+  "room": true
+}

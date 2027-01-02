@@ -1,0 +1,18 @@
+{
+  "id": "msg5",
+  "from": "bob@localhost/phone",
+  "to": "alice@localhost/alice",
+  "type": "chat",
+  "target": "target1",
+  "reactions": [
+    "👍"
+  ],
+  "occupantId": "occ1",
+  "stanzaId": "stanza1",
+  "sent": true,
+  "delay": 1767225600000,
+  "source": "catchUp",
+  "device": 7,
+  "version": 2,
+  "trust": 3
+}

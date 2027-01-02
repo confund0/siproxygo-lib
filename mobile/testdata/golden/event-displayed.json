@@ -1,0 +1,8 @@
+{
+  "id": "msg2",
+  "from": "bob@localhost/phone",
+  "to": "alice@localhost/alice",
+  "type": "chat",
+  "sent": true,
+  "jid": "bob@localhost"
+}

@@ -1,0 +1,16 @@
+{
+  "id": "0123456789abcdef",
+  "op": "Members",
+  "value": [
+    {
+      "nick": "alice",
+      "jid": "alice@localhost/alice",
+      "affiliation": "owner",
+      "role": "moderator",
+      "show": "chat",
+      "status": "here",
+      "self": true,
+      "occupantId": "occ1"
+    }
+  ]
+}

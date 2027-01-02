@@ -1,0 +1,14 @@
+{
+  "id": "0123456789abcdef",
+  "op": "Devices",
+  "value": [
+    {
+      "id": 1,
+      "fingerprint": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcd",
+      "trust": "verified",
+      "active": true,
+      "label": "label1",
+      "lastSeen": 1767225600000
+    }
+  ]
+}

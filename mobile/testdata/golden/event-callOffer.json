@@ -1,0 +1,5 @@
+{
+  "sid": "sid1",
+  "from": "bob@localhost/phone",
+  "sdp": "v=0 offer"
+}

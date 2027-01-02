@@ -1,0 +1,9 @@
+{
+  "sid": "sid1",
+  "candidate": {
+    "candidate": "candidate:1 1 UDP 1 192.0.2.1 3478 typ host",
+    "mid": "0",
+    "mLineIndex": 2,
+    "ufrag": "ufrag1"
+  }
+}

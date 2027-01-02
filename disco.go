@@ -28,7 +28,7 @@ import (
 	"github.com/confund0/siproxygo-lib/internal/xmpp/stanza"
 )
 
-const defaultCapsNode = "https://github.com/confund0/siproxygo-lib"
+const defaultCapsNode = "urn:xmpp:caps"
 
 const maxDiscoItems = 50000
 

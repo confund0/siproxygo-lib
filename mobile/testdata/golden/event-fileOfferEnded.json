@@ -1,0 +1,6 @@
+{
+  "sid": "fsid1",
+  "from": "bob@localhost/phone",
+  "reason": "decline",
+  "text": "no thanks"
+}

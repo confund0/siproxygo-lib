@@ -1,0 +1,17 @@
+{
+  "id": "0123456789abcdef",
+  "op": "Bookmarks",
+  "value": [
+    {
+      "room": "room@conference.localhost",
+      "name": "Room Name",
+      "nick": "alice",
+      "password": "secret",
+      "autojoin": true,
+      "groups": [
+        "g1"
+      ],
+      "extensions": "\u003cx/\u003e"
+    }
+  ]
+}

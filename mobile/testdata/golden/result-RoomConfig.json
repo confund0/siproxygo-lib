@@ -1,0 +1,30 @@
+{
+  "id": "0123456789abcdef",
+  "op": "RoomConfig",
+  "value": {
+    "fields": [
+      {
+        "var": "field1",
+        "type": "text-single",
+        "label": "Label 1",
+        "values": [
+          "v1"
+        ],
+        "options": [
+          {
+            "label": "Opt Label",
+            "value": "optval"
+          }
+        ],
+        "required": true,
+        "media": [
+          {
+            "type": "image/png",
+            "uri": "cid:1",
+            "data": "AQID"
+          }
+        ]
+      }
+    ]
+  }
+}

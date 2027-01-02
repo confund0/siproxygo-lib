@@ -413,7 +413,7 @@ func New(cfg Config) (*Client, error) {
 	c.s5bDirect = !cfg.NoS5BDirect && cfg.Proxy == "" && cfg.Dial == nil
 	c.rosterID = "roster-" + rand.Text()
 	c.blocklistID = "blocklist-" + rand.Text()
-	c.ident = info.Identity{Category: "client", Type: cmp.Or(cfg.ClientType, "phone"), Name: cmp.Or(cfg.ClientName, "bisat")}
+	c.ident = info.Identity{Category: "client", Type: cmp.Or(cfg.ClientType, "phone"), Name: cfg.ClientName}
 	c.capsNode = cmp.Or(cfg.CapsNode, defaultCapsNode)
 	base := cfg.HTTPClient
 	if base == nil || c.proxy != nil || pin != nil {

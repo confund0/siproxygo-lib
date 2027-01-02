@@ -1,0 +1,16 @@
+{
+  "sid": "fsid1",
+  "from": "bob@localhost/phone",
+  "name": "photo.jpg",
+  "size": 2048,
+  "mediaType": "image/jpeg",
+  "desc": "a photo",
+  "date": 1767225600000,
+  "hashes": {
+    "sha-256": "AQI="
+  },
+  "device": 7,
+  "version": 2,
+  "trust": 3,
+  "fingerprint": "ab12cd34"
+}
